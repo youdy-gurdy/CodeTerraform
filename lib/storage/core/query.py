@@ -63,7 +63,7 @@ def get_inventory_snapshot():
         "discovered_outposts": data.get(
             "discovered_outposts", []
         ),
-        "errors": data.get("errors") or []
+        "errors": data.get("scan_errors") or []
     }
 
 
