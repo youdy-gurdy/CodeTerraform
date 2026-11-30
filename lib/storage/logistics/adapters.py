@@ -1,6 +1,6 @@
 # ==========================================
 # STORAGE MANAGER
-# TRANSFER ADAPTERS v1.0
+# TRANSFER ADAPTERS v1.1
 #
 # DESIGN:
 # - Provide source and destination adapters for logistics equipment.
@@ -247,6 +247,127 @@ class FabricatorSourceAdapter:
         return result, connection
 
 
+class InventorySourceAdapter:
+
+    name = "inventory"
+
+    def supports(self, equipment):
+
+        return (
+            getattr(equipment, "id", None) == "inventory"
+            and hasattr(equipment, "get_slots")
+            and hasattr(equipment, "count")
+            and hasattr(equipment, "space_for")
+            and not hasattr(equipment, "cargo")
+        )
+
+    def count(self, equipment, item_id):
+
+        return equipment.count(item_id)
+
+    def validate(self, equipment, item_id, quantity):
+
+        source_count = self.count(
+            equipment,
+            item_id
+        )
+
+        if source_count < quantity:
+
+            return False, "insufficient_stock", {
+                "source_count": source_count,
+                "required": quantity,
+            }
+
+        return True, "ok", {
+            "source_count": source_count,
+        }
+
+    def transfer(
+        self,
+        source,
+        destination,
+        destination_id,
+        item_id,
+        quantity
+    ):
+
+        if not hasattr(destination, "input"):
+            return None, None
+
+        connection = destination.input.connect(
+            source.id
+        )
+
+        if connection.status != "ok":
+            return None, connection
+
+        connected_id = destination.input.connected_id()
+
+        if connected_id != source.id:
+            return None, connection
+
+        remaining = quantity
+        total_moved = 0
+        elapsed = 0
+        last_result = None
+
+        while remaining > 0:
+
+            result = destination.input.take(
+                item_id,
+                remaining,
+                None,
+                "any"
+            )
+
+            last_result = result
+
+            status = result.status
+            moved = result.moved
+
+            if status == "busy":
+
+                if elapsed >= INPUT_BUSY_MAX_WAIT:
+                    return result, connection
+
+                wait_time = min(
+                    INPUT_BUSY_RETRY_INTERVAL,
+                    INPUT_BUSY_MAX_WAIT - elapsed
+                )
+
+                sleep(wait_time)
+                elapsed += wait_time
+
+                continue
+
+            if (
+                not isinstance(moved, int)
+                or isinstance(moved, bool)
+                or moved < 0
+                or moved > remaining
+            ):
+
+                return result, connection
+
+            total_moved += moved
+            remaining -= moved
+
+            if status == "ok":
+
+                if remaining != 0:
+                    return result, connection
+
+                return result, connection
+
+            if status == "partial":
+                return result, connection
+
+            return result, connection
+
+        return last_result, connection
+
+
 class WarehouseSourceAdapter:
 
     name = "warehouse"
@@ -322,12 +443,9 @@ class WarehouseSourceAdapter:
             remaining = quantity
             total_moved = 0
             elapsed = 0
-            attempt = 0
             last_result = None
 
             while remaining > 0:
-
-                attempt += 1
 
                 result = destination.input.take(
                     item_id,
@@ -389,6 +507,7 @@ SOURCE_ADAPTERS = [
     PioneerSourceAdapter(),
     SmelterSourceAdapter(),
     FabricatorSourceAdapter(),
+    InventorySourceAdapter(),
     WarehouseSourceAdapter(),
 ]
 
@@ -634,6 +753,58 @@ class FabricatorDestinationAdapter:
         }
 
 
+class InventoryDestinationAdapter:
+
+    name = "inventory"
+
+    def supports(self, equipment):
+
+        return (
+            getattr(equipment, "id", None) == "inventory"
+            and hasattr(equipment, "get_slots")
+            and hasattr(equipment, "count")
+            and hasattr(equipment, "space_for")
+            and hasattr(equipment, "has_space")
+            and not hasattr(equipment, "cargo")
+        )
+
+    def count(self, equipment, item_id):
+
+        return equipment.count(item_id)
+
+    def validate(self, equipment, item_id, quantity):
+
+        destination_count = self.count(
+            equipment,
+            item_id
+        )
+
+        destination_space = equipment.space_for(
+            item_id
+        )
+
+        if destination_space < quantity:
+
+            return False, "destination_insufficient_space", {
+                "destination_count": destination_count,
+                "destination_space": destination_space,
+                "required": quantity,
+            }
+
+        if not equipment.has_space(item_id):
+
+            return False, "destination_insufficient_space", {
+                "destination_count": destination_count,
+                "destination_space": destination_space,
+                "required": quantity,
+            }
+
+        return True, "ok", {
+            "destination_count": destination_count,
+            "destination_space": destination_space,
+        }
+
+
 class WarehouseDestinationAdapter:
 
     name = "warehouse"
@@ -677,6 +848,7 @@ DESTINATION_ADAPTERS = [
     PioneerDestinationAdapter(),
     SmelterDestinationAdapter(),
     FabricatorDestinationAdapter(),
+    InventoryDestinationAdapter(),
     WarehouseDestinationAdapter(),
 ]
 
