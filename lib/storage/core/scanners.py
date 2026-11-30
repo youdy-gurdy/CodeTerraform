@@ -1,6 +1,6 @@
 # ==========================================
 # STORAGE MANAGER
-# EQUIPMENT SCANNERS v1.0
+# EQUIPMENT SCANNERS v1.1
 #
 # DESIGN:
 # - Scan storage equipment and inventory.
@@ -50,6 +50,7 @@ def scan_storage_bin(equipment):
         "empty_slots": 1 if storage.is_empty() else 0,
         "slot_capacity": capacity,
         "material_spaces": {},
+        "duplicate_materials": [],
         "stacks": stacks,
     }
 
@@ -61,9 +62,11 @@ def scan_warehouse(equipment):
 
     stacks = []
     material_spaces = {}
+    material_slot_counts = {}
+    duplicate_materials = []
     empty_slots = 0
 
-    for slot in slots:
+    for slot_index, slot in enumerate(slots):
 
         item_id = slot.item
         count = slot.count
@@ -71,6 +74,7 @@ def scan_warehouse(equipment):
         properties = slot.properties
 
         if not item_id or count <= 0:
+
             empty_slots += 1
             continue
 
@@ -79,6 +83,7 @@ def scan_warehouse(equipment):
             "count": count,
             "capacity": capacity,
             "properties": properties,
+            "slot_index": slot_index,
         })
 
         if properties is None:
@@ -87,6 +92,15 @@ def scan_warehouse(equipment):
                 material_spaces.get(item_id, 0)
                 + max(0, capacity - count)
             )
+
+            material_slot_counts[item_id] = (
+                material_slot_counts.get(item_id, 0) + 1
+            )
+
+    for item_id, slot_count in material_slot_counts.items():
+
+        if slot_count > 1:
+            duplicate_materials.append(item_id)
 
     capacity = warehouse.capacity()
     count = warehouse.total()
@@ -112,6 +126,7 @@ def scan_warehouse(equipment):
             slots[0].capacity if slots else 0
         ),
         "material_spaces": material_spaces,
+        "duplicate_materials": duplicate_materials,
         "stacks": stacks,
     }
 
@@ -170,6 +185,7 @@ def scan_global_inventory():
         "empty_slots": total_slots - used_slots,
         "slot_capacity": 0,
         "material_spaces": {},
+        "duplicate_materials": [],
         "stacks": stacks,
         "material_totals": material_totals,
     }

@@ -1,10 +1,10 @@
 # ==========================================
 # STORAGE MANAGER
-# DESTINATION MANAGER v1.0
+# DESTINATION MANAGER v1.1
 #
 # DESIGN:
 # - Allocate item destinations within an outpost.
-# - Prioritize existing material locations and warehouses.
+# - Prioritize existing material slots.
 # - Support multiple destination requests without reservations.
 # ==========================================
 
@@ -43,9 +43,9 @@ def allocate_destinations(equipment_list, requests):
     used_equipment = set()
 
     item_locations = {}
-
     warehouse_empty_slots = {}
-    warehouse_material_spaces = {}
+
+    duplicate_material_slots = {}
 
     for equipment in equipment_list:
 
@@ -57,11 +57,7 @@ def allocate_destinations(equipment_list, requests):
                 equipment.get("empty_slots", 0)
             )
 
-            warehouse_material_spaces[equipment_id] = dict(
-                equipment.get("material_spaces", {})
-            )
-
-        for stack in equipment["stacks"]:
+        for stack in equipment.get("stacks", []):
 
             item_id = stack["item_id"]
 
@@ -77,6 +73,18 @@ def allocate_destinations(equipment_list, requests):
             if equipment_id not in item_locations[item_id]:
                 item_locations[item_id].append(equipment_id)
 
+            if equipment["type"] == "warehouse":
+
+                duplicate_material_slots.setdefault(
+                    equipment_id, {}
+                )
+
+                duplicate_material_slots[equipment_id].setdefault(
+                    item_id, 0
+                )
+
+                duplicate_material_slots[equipment_id][item_id] += 1
+
     for request in requests:
 
         item_id = request["item_id"]
@@ -88,7 +96,16 @@ def allocate_destinations(equipment_list, requests):
 
         existing_locations = item_locations.get(item_id, [])
 
-        if len(existing_locations) > 1:
+        duplicate_in_warehouse = any(
+            slot_counts.get(item_id, 0) > 1
+            for slot_counts in duplicate_material_slots.values()
+        )
+
+        if duplicate_in_warehouse:
+
+            reason = "Duplicate material slots detected"
+
+        elif len(existing_locations) > 1:
 
             reason = "Item exists in multiple storage locations"
 
@@ -109,73 +126,52 @@ def allocate_destinations(equipment_list, requests):
 
                 reason = "Existing storage equipment not found"
 
-            elif equipment_id in used_equipment:
-
-                reason = "Storage equipment already used"
-
             elif target["type"] == "warehouse":
 
-                available_existing = (
-                    warehouse_material_spaces[equipment_id].get(
-                        item_id,
-                        0
-                    )
-                )
+                existing_stacks = [
+                    stack
+                    for stack in target.get("stacks", [])
+                    if stack.get("item_id") == item_id
+                    and stack.get("properties") is None
+                ]
 
-                slot_capacity = target["slot_capacity"]
+                if len(existing_stacks) != 1:
 
-                available_empty = (
-                    warehouse_empty_slots[equipment_id]
-                    * slot_capacity
-                )
-
-                available_space = (
-                    available_existing + available_empty
-                )
-
-                if available_space <= 0:
-
-                    reason = "Warehouse has no compatible space"
+                    reason = "Invalid existing material slot count"
 
                 else:
 
-                    allocated = min(
-                        quantity,
-                        available_space
-                    )
+                    stack = existing_stacks[0]
 
-                    extra_space = max(
+                    available_existing = max(
                         0,
-                        allocated - available_existing
+                        stack.get("capacity", 0)
+                        - stack.get("count", 0)
                     )
 
-                    slots_used = (
-                        extra_space + slot_capacity - 1
-                    ) // slot_capacity
+                    if available_existing <= 0:
 
-                    warehouse_empty_slots[equipment_id] -= slots_used
+                        reason = "Existing material slot is full"
 
-                    remaining_space = (
-                        available_existing
-                        + slots_used * slot_capacity
-                        - allocated
-                    )
+                    else:
 
-                    warehouse_material_spaces[equipment_id][item_id] = (
-                        remaining_space
-                    )
+                        allocated = min(
+                            quantity,
+                            available_existing
+                        )
 
-                    destination = {
-                        "equipment_id": equipment_id,
-                        "equipment_name": target["name"],
-                        "equipment_type": "warehouse",
-                        "quantity": allocated,
-                        "slot_count": slots_used
-                    }
+                        destination = {
+                            "equipment_id": equipment_id,
+                            "equipment_name": target["name"],
+                            "equipment_type": "warehouse",
+                            "quantity": allocated,
+                            "slot_count": 0,
+                            "slot_index": stack.get("slot_index")
+                        }
 
-                    reason = "Existing warehouse material slots"
+                        reason = "Existing material slot"
 
-            else:
+            elif target["type"] == "storage_bin":
 
                 available_space = target["space"]
 
@@ -202,6 +198,10 @@ def allocate_destinations(equipment_list, requests):
 
                     reason = "Existing Storage Bin"
 
+            else:
+
+                reason = "Unsupported existing storage type"
+
         else:
 
             for equipment in equipment_list:
@@ -211,43 +211,34 @@ def allocate_destinations(equipment_list, requests):
 
                 equipment_id = equipment["id"]
 
-                if equipment_id in used_equipment:
-                    continue
-
                 empty_slots = warehouse_empty_slots.get(
-                    equipment_id,
-                    0
+                    equipment_id, 0
                 )
 
-                slot_capacity = equipment["slot_capacity"]
+                slot_capacity = equipment.get(
+                    "slot_capacity", 0
+                )
 
                 if empty_slots <= 0 or slot_capacity <= 0:
                     continue
 
-                available_space = (
-                    empty_slots * slot_capacity
-                )
-
                 allocated = min(
                     quantity,
-                    available_space
+                    slot_capacity
                 )
 
-                slots_used = (
-                    allocated + slot_capacity - 1
-                ) // slot_capacity
-
-                warehouse_empty_slots[equipment_id] -= slots_used
+                warehouse_empty_slots[equipment_id] -= 1
 
                 destination = {
                     "equipment_id": equipment_id,
                     "equipment_name": equipment["name"],
                     "equipment_type": "warehouse",
                     "quantity": allocated,
-                    "slot_count": slots_used
+                    "slot_count": 1,
+                    "slot_index": None
                 }
 
-                reason = "Empty Warehouse Slots"
+                reason = "Single Empty Warehouse Slot"
 
                 break
 
@@ -291,7 +282,7 @@ def allocate_destinations(equipment_list, requests):
                     break
 
             if destination is None:
-                reason = "No available storage slots"
+                reason = "No available single storage slot"
 
         unallocated = quantity - allocated
 
