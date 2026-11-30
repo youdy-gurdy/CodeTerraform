@@ -1,0 +1,206 @@
+# ==========================================
+# PRODUCTION
+# INVENTORY v1.0
+#
+# DESIGN:
+# - Query outpost inventory and manage production targets.
+# ==========================================
+
+from storage.core.query import (
+    get_inventory_snapshot,
+    get_outpost_inventory,
+)
+
+
+def get_inventory(outpost_id):
+
+    try:
+        snapshot = get_inventory_snapshot()
+
+    except Exception as error:
+        print(
+            "INVENTORY SNAPSHOT ERROR:",
+            str(error)
+        )
+        return None
+
+    if not isinstance(snapshot, dict):
+        print("INVALID INVENTORY SNAPSHOT")
+        return None
+
+    if not snapshot.get("success", False):
+        print(
+            "INVENTORY SNAPSHOT FAILED:",
+            snapshot.get("errors", [])
+        )
+        return None
+
+    try:
+        material_totals = get_outpost_inventory(
+            outpost_id,
+            snapshot
+        )
+
+    except Exception as error:
+        print(
+            "OUTPOST INVENTORY QUERY ERROR:",
+            str(error)
+        )
+        return None
+
+    if not isinstance(material_totals, dict):
+        print(
+            "INVALID OUTPOST INVENTORY:",
+            outpost_id
+        )
+        return None
+
+    discovered_outposts = snapshot.get(
+        "discovered_outposts",
+        []
+    )
+
+    if outpost_id not in discovered_outposts:
+        print(
+            "OUTPOST NOT FOUND IN SNAPSHOT:",
+            outpost_id
+        )
+        return None
+
+    equipment = snapshot.get("equipment", [])
+
+    if not isinstance(equipment, list):
+        print("INVALID EQUIPMENT SNAPSHOT")
+        return None
+
+    outpost_equipment = []
+
+    for entry in equipment:
+
+        if not isinstance(entry, dict):
+            continue
+
+        if entry.get("outpost_id") != outpost_id:
+            continue
+
+        outpost_equipment.append(entry)
+
+    return {
+        "success": True,
+        "snapshot": snapshot,
+        "material_totals": material_totals,
+        "equipment": outpost_equipment,
+    }
+
+
+def get_item_storage(item_id, equipment):
+
+    matches = []
+
+    for entry in equipment:
+
+        total_count = 0
+        total_capacity = 0
+        found_item = False
+
+        for stack in entry.get("stacks", []):
+
+            if stack.get("item_id") != item_id:
+                continue
+
+            if stack.get("properties") is not None:
+                continue
+
+            found_item = True
+
+            total_count += stack.get("count", 0)
+            total_capacity += stack.get("capacity", 0)
+
+        if not found_item:
+            continue
+
+        if (
+            total_capacity <= 0
+            and entry.get("type") == "storage_bin"
+        ):
+            total_capacity = entry.get("capacity", 0)
+
+        if total_capacity <= 0:
+            continue
+
+        matches.append({
+            "id": entry.get("id"),
+            "material": item_id,
+            "count": total_count,
+            "capacity": total_capacity,
+            "space": max(0, total_capacity - total_count),
+            "equipment_type": entry.get("type"),
+        })
+
+    if len(matches) > 1:
+        print(
+            "DUPLICATE STORAGE LOCATION:",
+            item_id
+        )
+        return None
+
+    if not matches:
+        return None
+
+    return matches[0]
+
+
+def get_fill(item_id, equipment):
+
+    entry = get_item_storage(
+        item_id,
+        equipment
+    )
+
+    if entry is None:
+        return None
+
+    capacity = entry.get("capacity", 0)
+
+    if capacity <= 0:
+        return None
+
+    return entry.get("count", 0) / capacity
+
+
+def update_targets(
+    equipment,
+    active_items,
+    bootstrap_dispatched,
+    target_items,
+    start_threshold,
+    stop_threshold
+):
+
+    for item_id in active_items:
+
+        storage = get_item_storage(
+            item_id,
+            equipment
+        )
+
+        if storage is None:
+            target_items.add(item_id)
+            continue
+
+        if item_id in bootstrap_dispatched:
+            bootstrap_dispatched.discard(item_id)
+
+        fill = get_fill(
+            item_id,
+            equipment
+        )
+
+        if fill is None:
+            continue
+
+        if fill < start_threshold:
+            target_items.add(item_id)
+
+        elif fill >= stop_threshold:
+            target_items.discard(item_id)
