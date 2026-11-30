@@ -1,5 +1,5 @@
 # ==========================================
-# PRODUCTION MANAGER v1.0
+# PRODUCTION MANAGER v1.1
 #
 # DESIGN:
 # - Coordinate production across smelters and fabricators.
@@ -20,7 +20,14 @@ from production.manager.workers import (
 
 from production.manager.dispatch import (
     select_task,
+    select_manual_task,
     dispatch_task,
+)
+
+from production.manager.manual_orders import (
+    process_manual_orders,
+    remove_finished_orders,
+    get_in_flight_quantity,
 )
 
 from production.manager.controller import (
@@ -29,15 +36,12 @@ from production.manager.controller import (
 )
 
 
-# ==========================================
-# SETTINGS
-# ==========================================
-
 OUTPOST_ID = "outpost_1"
 
 COMMAND_PREFIX = "production.command."
 RESULT_CHANNEL = "production.result"
 STATUS_CHANNEL = "production.status"
+MANUAL_CHANNEL = "production.manual"
 
 POLL_INTERVAL = 1
 HEARTBEAT_TIMEOUT = 30
@@ -51,10 +55,6 @@ DESTINATION_RETRY_DELAY = 60
 
 LOG_STATUS_INTERVAL = 10
 
-
-# ==========================================
-# PRODUCTION ITEMS
-# ==========================================
 
 SMELTER_ITEMS = [
     "iron_ingot",
@@ -73,10 +73,6 @@ ACTIVE_PRODUCTION_ITEMS = (
 )
 
 
-# ==========================================
-# COMPONENTS
-# ==========================================
-
 comms = get_component("comms")
 outpost = get_component(OUTPOST_ID)
 clock = get_component("clock")
@@ -92,10 +88,6 @@ if outpost is None:
 if clock is None:
     raise RuntimeError("Clock component unavailable")
 
-
-# ==========================================
-# RECIPE DATABASE
-# ==========================================
 
 notebook = get_component("notebook")
 
@@ -126,16 +118,6 @@ if not isinstance(SMELTER_RECIPES, dict):
 if not isinstance(FABRICATOR_RECIPES, dict):
     raise RuntimeError("Invalid fabricator recipes")
 
-print(
-    "RECIPE DATABASE LOADED:",
-    "SMELTER =", len(SMELTER_RECIPES),
-    "FABRICATOR =", len(FABRICATOR_RECIPES)
-)
-
-
-# ==========================================
-# STATE
-# ==========================================
 
 worker_status = {}
 
@@ -147,13 +129,12 @@ destination_retry_after = {}
 
 bootstrap_dispatched = set()
 
+manual_queue = []
+
 request_counter = 0
+order_counter = 0
 cycle = 0
 
-
-# ==========================================
-# STARTUP
-# ==========================================
 
 print("=== PRODUCTION MANAGER v1.0 ===")
 print("OUTPOST:", OUTPOST_ID)
@@ -167,14 +148,10 @@ print("WORKER RECOVERY: ORPHAN AUTO-RECOVERY")
 print("ORPHAN WORKERS: DISPATCH BLOCKED")
 print("RESERVATION SYSTEM: DISABLED")
 print("OUTPUT DESTINATION PREFLIGHT: ENABLED")
-print("COMPLETION: IMMEDIATE WORKER CACHE RELEASE")
+print("MANUAL PRODUCTION: ENABLED")
 print("INVENTORY SOURCE: QUERY API v1.5")
 print("INVENTORY SCOPE:", OUTPOST_ID)
 
-
-# ==========================================
-# MAIN
-# ==========================================
 
 while True:
 
@@ -196,7 +173,23 @@ while True:
             active_requests,
             worker_status,
             cycle,
+            receive_messages,
+            manual_queue
+        )
+
+        order_counter = process_manual_orders(
+            comms,
+            MANUAL_CHANNEL,
+            manual_queue,
+            active_requests,
+            clock,
+            order_counter,
             receive_messages
+        )
+
+        remove_finished_orders(
+            manual_queue,
+            active_requests
         )
 
         inventory = get_inventory(OUTPOST_ID)
@@ -228,62 +221,166 @@ while True:
             for request in active_requests.values():
                 dispatched_items.add(request["item"])
 
-            for machine in machines:
+            if manual_queue:
 
-                machine_id = machine["id"]
-                machine_type = machine["type"]
+                order = manual_queue[0]
 
-                if machine_id in active_requests:
-                    continue
+                if not order["cancelled"]:
 
-                available = find_available_machine(
-                    machine_type,
-                    [machine],
-                    active_requests,
-                    worker_status,
-                    is_worker_available
-                )
+                    manual_inventory = dict(inventory)
 
-                if available is None:
-                    continue
+                    manual_inventory["material_totals"] = dict(
+                        inventory.get("material_totals", {})
+                    )
 
-                task = select_task(
-                    inventory,
-                    equipment,
-                    machine,
-                    ACTIVE_PRODUCTION_ITEMS,
-                    target_items,
-                    dispatched_items,
-                    bootstrap_dispatched,
-                    destination_retry_after,
-                    worker_status,
-                    SMELTER_RECIPES,
-                    FABRICATOR_RECIPES,
-                    cycle,
-                    SMELTER_CAPACITY,
-                    START_THRESHOLD,
-                    STOP_THRESHOLD
-                )
+                    reserved_output = {}
 
-                if task is None:
-                    continue
+                    for request in active_requests.values():
 
-                success, request_counter = dispatch_task(
-                    task,
-                    comms,
-                    clock,
-                    OUTPOST_ID,
-                    COMMAND_PREFIX,
-                    active_requests,
-                    bootstrap_dispatched,
-                    destination_retry_after,
-                    cycle,
-                    DESTINATION_RETRY_DELAY,
-                    request_counter
-                )
+                        if request.get("order_id") == order["order_id"]:
 
-                if success:
-                    dispatched_items.add(task["item"])
+                            item_id = request["item"]
+
+                            reserved_output[item_id] = (
+                                reserved_output.get(item_id, 0)
+                                + request["expected_output"]
+                            )
+
+                    for machine in machines:
+
+                        machine_id = machine["id"]
+                        machine_type = machine["type"]
+
+                        if machine_id in active_requests:
+                            continue
+
+                        available = find_available_machine(
+                            machine_type,
+                            [machine],
+                            active_requests,
+                            worker_status,
+                            is_worker_available
+                        )
+
+                        if available is None:
+                            continue
+
+                        task_inventory = dict(manual_inventory)
+                        task_inventory["smelter_recipes"] = SMELTER_RECIPES
+                        task_inventory["fabricator_recipes"] = FABRICATOR_RECIPES
+
+                        task = select_manual_task(
+                            order,
+                            task_inventory,
+                            equipment,
+                            machine,
+                            worker_status,
+                            SMELTER_CAPACITY,
+                            active_requests,
+                            reserved_output
+                        )
+
+                        if task is None:
+                            continue
+
+                        success, request_counter = dispatch_task(
+                            task,
+                            comms,
+                            clock,
+                            OUTPOST_ID,
+                            COMMAND_PREFIX,
+                            active_requests,
+                            bootstrap_dispatched,
+                            destination_retry_after,
+                            cycle,
+                            DESTINATION_RETRY_DELAY,
+                            request_counter
+                        )
+
+                        if not success:
+                            continue
+
+                        quantity = (
+                            task["recipe_data"]["output_count"]
+                            * task["count"]
+                        )
+
+                        reserved_output[task["item"]] = (
+                            reserved_output.get(task["item"], 0)
+                            + quantity
+                        )
+
+                        for material, required in task["recipe_data"]["inputs"].items():
+
+                            manual_inventory["material_totals"][material] = (
+                                manual_inventory["material_totals"].get(material, 0)
+                                - required * task["count"]
+                            )
+
+                        order["status"] = "in_progress"
+
+                else:
+
+                    order["status"] = "cancelling"
+
+            else:
+
+                for machine in machines:
+
+                    machine_id = machine["id"]
+                    machine_type = machine["type"]
+
+                    if machine_id in active_requests:
+                        continue
+
+                    available = find_available_machine(
+                        machine_type,
+                        [machine],
+                        active_requests,
+                        worker_status,
+                        is_worker_available
+                    )
+
+                    if available is None:
+                        continue
+
+                    task = select_task(
+                        inventory,
+                        equipment,
+                        machine,
+                        ACTIVE_PRODUCTION_ITEMS,
+                        target_items,
+                        dispatched_items,
+                        bootstrap_dispatched,
+                        destination_retry_after,
+                        worker_status,
+                        SMELTER_RECIPES,
+                        FABRICATOR_RECIPES,
+                        cycle,
+                        SMELTER_CAPACITY,
+                        START_THRESHOLD,
+                        STOP_THRESHOLD
+                    )
+
+                    if task is None:
+                        continue
+
+                    success, request_counter = dispatch_task(
+                        task,
+                        comms,
+                        clock,
+                        OUTPOST_ID,
+                        COMMAND_PREFIX,
+                        active_requests,
+                        bootstrap_dispatched,
+                        destination_retry_after,
+                        cycle,
+                        DESTINATION_RETRY_DELAY,
+                        request_counter
+                    )
+
+                    if success:
+                        dispatched_items.add(task["item"])
 
         if cycle % LOG_STATUS_INTERVAL == 0:
 
@@ -292,8 +389,24 @@ while True:
                 "WORKERS =", len(worker_status),
                 "TARGETS =", len(target_items),
                 "ACTIVE =", len(active_requests),
+                "MANUAL QUEUE =", len(manual_queue),
                 "BOOTSTRAP =", len(bootstrap_dispatched)
             )
+
+            for order in manual_queue:
+
+                print(
+                    "MANUAL ORDER:",
+                    order["order_id"],
+                    "ITEM =", order["item"],
+                    "STATUS =", order["status"],
+                    "DELIVERED =", order["delivered_quantity"],
+                    "IN FLIGHT =", get_in_flight_quantity(
+                        order["order_id"],
+                        active_requests
+                    ),
+                    "PLANNED =", order["planned_quantity"]
+                )
 
             for item_id in target_items:
                 print("PRODUCTION TARGET:", item_id)
@@ -308,7 +421,9 @@ while True:
                     "ITEM:",
                     request["item"],
                     "DESTINATION:",
-                    request.get("destination_equipment")
+                    request.get("destination_equipment"),
+                    "MANUAL ORDER:",
+                    request.get("order_id")
                 )
 
         sleep(POLL_INTERVAL)

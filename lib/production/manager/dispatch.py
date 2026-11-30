@@ -1,6 +1,6 @@
 # ==========================================
 # PRODUCTION
-# DISPATCH v1.0
+# DISPATCH v1.1
 #
 # DESIGN:
 # - Select production tasks and dispatch validated requests.
@@ -123,6 +123,29 @@ def get_fabricator_capacity(machine):
     return max(0, capacity - used)
 
 
+def get_machine_input_capacity(
+    machine,
+    worker_status,
+    smelter_capacity
+):
+
+    if machine["type"] == "smelter":
+
+        status = worker_status.get(
+            machine["id"],
+            {}
+        ).get("data", {})
+
+        current_input = status.get("input_count", 0)
+
+        return max(
+            0,
+            smelter_capacity - current_input
+        )
+
+    return get_fabricator_capacity(machine)
+
+
 def calculate_batches(
     item_id,
     recipe_data,
@@ -191,25 +214,11 @@ def calculate_batches(
     if batches_needed <= 0:
         return 0
 
-    if machine["type"] == "smelter":
-
-        status = worker_status.get(
-            machine["id"],
-            {}
-        ).get("data", {})
-
-        current_input = status.get("input_count", 0)
-
-        available_machine_space = max(
-            0,
-            smelter_capacity - current_input
-        )
-
-    else:
-
-        available_machine_space = get_fabricator_capacity(
-            machine
-        )
+    available_machine_space = get_machine_input_capacity(
+        machine,
+        worker_status,
+        smelter_capacity
+    )
 
     input_per_batch = sum(
         recipe_data["inputs"].values()
@@ -366,6 +375,140 @@ def select_task(
         return None
 
     return candidates[0]
+
+
+def select_manual_task(
+    order,
+    inventory,
+    equipment,
+    machine,
+    worker_status,
+    smelter_capacity,
+    active_requests,
+    reserved_output
+):
+
+    if order["cancelled"]:
+        return None
+
+    item_id = order["item"]
+
+    recipe_data = get_machine_recipe(
+        machine,
+        item_id,
+        inventory.get("smelter_recipes", {}),
+        inventory.get("fabricator_recipes", {})
+    )
+
+    if recipe_data is None or not validate_recipe(recipe_data):
+        return None
+
+    output_count = recipe_data["output_count"]
+
+    if order["planned_quantity"] is None:
+
+        batches_needed = (
+            order["requested_quantity"] + output_count - 1
+        ) // output_count
+
+        order["planned_quantity"] = (
+            batches_needed * output_count
+        )
+
+    in_flight = 0
+
+    for request in active_requests.values():
+
+        if request.get("order_id") == order["order_id"]:
+            in_flight += request.get("expected_output", 0)
+
+    outstanding = (
+        order["planned_quantity"]
+        - order["delivered_quantity"]
+        - in_flight
+    )
+
+    if outstanding <= 0:
+        return None
+
+    batches_needed = (
+        outstanding + output_count - 1
+    ) // output_count
+
+    totals = inventory.get("material_totals", {})
+
+    input_per_batch = sum(
+        recipe_data["inputs"].values()
+    )
+
+    if input_per_batch <= 0:
+        return None
+
+    machine_space = get_machine_input_capacity(
+        machine,
+        worker_status,
+        smelter_capacity
+    )
+
+    batches_by_machine = (
+        machine_space // input_per_batch
+    )
+
+    batches_by_material = batches_needed
+
+    for material, required in recipe_data["inputs"].items():
+
+        available = totals.get(material, 0)
+        possible = available // required
+
+        batches_by_material = min(
+            batches_by_material,
+            possible
+        )
+
+    storage = get_item_storage(
+        item_id,
+        equipment
+    )
+
+    if storage is not None:
+
+        available_output_space = max(
+            0,
+            storage["space"] - reserved_output.get(item_id, 0)
+        )
+
+        batches_by_storage = (
+            available_output_space // output_count
+        )
+
+    else:
+
+        batches_by_storage = batches_needed
+
+    batches = min(
+        batches_needed,
+        batches_by_machine,
+        batches_by_material,
+        batches_by_storage
+    )
+
+    batches = max(0, int(batches))
+
+    if batches <= 0:
+        return None
+
+    return {
+        "item": item_id,
+        "fill": None,
+        "bootstrap": False,
+        "recipe": recipe_data["recipe"],
+        "recipe_data": recipe_data,
+        "machine": machine,
+        "count": batches,
+        "order_id": order["order_id"],
+        "manual": True,
+    }
 
 
 def check_output_destination(
@@ -574,7 +717,7 @@ def dispatch_task(
 
         return False, request_counter
 
-    active_requests[machine_id] = {
+    request = {
         "request_id": request_id,
         "machine_id": machine_id,
         "machine_type": task["machine"]["type"],
@@ -585,6 +728,11 @@ def dispatch_task(
         "destination_equipment": destination["equipment_id"],
         "pending_destination_check": False,
     }
+
+    if task.get("order_id") is not None:
+        request["order_id"] = task["order_id"]
+
+    active_requests[machine_id] = request
 
     if is_bootstrap:
         bootstrap_dispatched.add(item_id)
@@ -602,6 +750,7 @@ def dispatch_task(
         "TYPE =", task["machine"]["type"],
         "BATCHES =", batch_count,
         "OUTPUT =", quantity,
+        "MANUAL ORDER =", task.get("order_id"),
         "DESTINATION PREFLIGHT =", destination["equipment_id"]
     )
 

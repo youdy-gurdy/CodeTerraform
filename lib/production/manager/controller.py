@@ -1,6 +1,6 @@
 # ==========================================
 # PRODUCTION
-# MANAGER CONTROLLER v1.0
+# MANAGER CONTROLLER v1.1
 #
 # DESIGN:
 # - Coordinate worker availability and production results.
@@ -47,7 +47,8 @@ def process_results(
     active_requests,
     worker_status,
     cycle,
-    receive_messages
+    receive_messages,
+    manual_queue=None
 ):
 
     for message in receive_messages(
@@ -95,6 +96,26 @@ def process_results(
                 "DELIVERED:",
                 delivered
             )
+
+            order_id = request.get("order_id")
+
+            if order_id is not None and manual_queue is not None:
+
+                for order in manual_queue:
+
+                    if order["order_id"] != order_id:
+                        continue
+
+                    order["delivered_quantity"] += delivered
+
+                    print(
+                        "MANUAL ORDER PROGRESS:",
+                        "ORDER =", order_id,
+                        "DELIVERED =", order["delivered_quantity"],
+                        "PLANNED =", order["planned_quantity"]
+                    )
+
+                    break
 
             status_entry = worker_status.get(machine_id)
 
