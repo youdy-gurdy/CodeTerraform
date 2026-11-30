@@ -1,0 +1,237 @@
+# ==========================================
+# PRODUCTION
+# MACHINE ADAPTER v1.0
+#
+# DESIGN:
+# - Provide a unified interface for production machines.
+# - Abstract machine-specific access.
+# ==========================================
+
+from production.logistics.input_loader import load_recipe_inputs
+
+from production.utils.slot import (
+    slot_total,
+    slot_item_summary,
+)
+
+from production.utils.recipe import get_current_recipe_info
+
+
+class BaseMachineAdapter:
+
+    def __init__(self, machine):
+        self.machine = machine
+
+    def machine_id(self):
+        return self.machine.id
+
+    def outpost_id(self):
+        raise NotImplementedError
+
+    def is_running(self):
+        return self.machine.is_running()
+
+    def get_progress(self):
+        return self.machine.get_progress()
+
+    def get_recipe(self, recipe_id):
+        return self.machine.find_recipe(recipe_id)
+
+    def get_current_recipe_info(self):
+        return get_current_recipe_info(self.machine)
+
+    def set_recipe(self, recipe_id):
+
+        current_recipe = self.machine.get_recipe()
+        current_recipe_id = getattr(
+            current_recipe,
+            "id",
+            current_recipe
+        )
+
+        if current_recipe_id == recipe_id:
+            return {
+                "success": True,
+                "unchanged": True,
+                "status": "ok",
+                "result": None,
+                "updated_recipe_id": current_recipe_id,
+            }
+
+        try:
+            result = self.machine.set_recipe(recipe_id)
+        except Exception as error:
+            return {
+                "success": False,
+                "unchanged": False,
+                "status": "error",
+                "message": str(error),
+                "result": None,
+                "updated_recipe_id": None,
+            }
+
+        try:
+            updated_recipe = self.machine.get_recipe()
+            updated_recipe_id = getattr(
+                updated_recipe,
+                "id",
+                updated_recipe
+            )
+        except Exception:
+            updated_recipe_id = None
+
+        status = getattr(result, "status", None)
+
+        success = (
+            status == "ok"
+            and updated_recipe_id == recipe_id
+        )
+
+        return {
+            "success": success,
+            "unchanged": False,
+            "status": status,
+            "result": result,
+            "updated_recipe_id": updated_recipe_id,
+        }
+
+    def get_input_state(self):
+        raise NotImplementedError
+
+    def load_inputs(self, recipe, batches):
+        raise NotImplementedError
+
+    def get_output_buffers(self):
+        raise NotImplementedError
+
+    def is_completion_ready(self):
+
+        if self.is_running():
+            return False
+
+        if self.get_input_state()["count"] > 0:
+            return False
+
+        for buffer in self.get_output_buffers():
+            if slot_total(buffer["slot"]) > 0:
+                return False
+
+        if self.get_progress() != 0:
+            return False
+
+        return True
+
+    def get_status(self):
+
+        input_state = self.get_input_state()
+        output_buffers = self.get_output_buffers()
+
+        status = {
+            "machine_id": self.machine_id(),
+            "outpost_id": self.outpost_id(),
+            "running": self.is_running(),
+            "input_count": input_state["count"],
+            "input_items": input_state["items"],
+            "progress": self.get_progress(),
+        }
+
+        for buffer in output_buffers:
+            buffer_type = buffer["type"]
+            slot = buffer["slot"]
+
+            status[buffer_type + "_count"] = slot_total(slot)
+            status[buffer_type + "_items"] = slot_item_summary(slot)
+
+        return status
+
+
+class FabricatorAdapter(BaseMachineAdapter):
+
+    def outpost_id(self):
+        return self.machine.outpost.id
+
+    def get_input_state(self):
+
+        items = self.machine.get_stockpile() or {}
+
+        return {
+            "count": self.machine.get_stockpile_used(),
+            "capacity": self.machine.get_stockpile_capacity(),
+            "items": items,
+        }
+
+    def load_inputs(self, recipe, batches):
+
+        fluid_inputs = getattr(
+            recipe,
+            "fluid_inputs",
+            {}
+        ) or {}
+
+        if any(
+            amount > 0
+            for amount in fluid_inputs.values()
+        ):
+            return False, "Fluid supply is not configured"
+
+        input_state = self.get_input_state()
+
+        return load_recipe_inputs(
+            self.machine_id(),
+            self.outpost_id(),
+            recipe.inputs,
+            batches,
+            input_state["items"],
+            input_state["count"],
+            input_state["capacity"],
+        )
+
+    def get_output_buffers(self):
+
+        return [
+            {
+                "type": "main",
+                "slot": self.machine.output,
+            },
+            {
+                "type": "byproduct",
+                "slot": self.machine.byproduct,
+            },
+        ]
+
+
+class SmelterAdapter(BaseMachineAdapter):
+
+    def outpost_id(self):
+        return self.machine.outpost.id
+
+    def get_input_state(self):
+
+        return {
+            "count": self.machine.get_input_count(),
+            "capacity": self.machine.input.capacity(),
+            "items": slot_item_summary(self.machine.input),
+        }
+
+    def load_inputs(self, recipe, batches):
+
+        input_state = self.get_input_state()
+
+        return load_recipe_inputs(
+            self.machine_id(),
+            self.outpost_id(),
+            recipe.inputs,
+            batches,
+            input_state["items"],
+            input_state["count"],
+            input_state["capacity"],
+        )
+
+    def get_output_buffers(self):
+
+        return [
+            {
+                "type": "main",
+                "slot": self.machine.output,
+            },
+        ]
