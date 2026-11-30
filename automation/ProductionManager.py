@@ -136,7 +136,7 @@ order_counter = 0
 cycle = 0
 
 
-print("=== PRODUCTION MANAGER v1.0 ===")
+print("=== PRODUCTION MANAGER v1.1 ===")
 print("OUTPOST:", OUTPOST_ID)
 print("SMELTER: ENABLED")
 print("FABRICATOR: ENABLED")
