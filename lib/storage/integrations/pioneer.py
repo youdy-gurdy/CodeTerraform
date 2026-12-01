@@ -1,9 +1,10 @@
 # ==========================================
 # STORAGE MANAGER
-# PIONEER INTEGRATION v1.0
+# PIONEER INTEGRATION v1.1
 #
 # DESIGN:
 # - Deliver Pioneer cargo to allocated outpost storage.
+# - Preserve exact item properties for each cargo variant.
 # - Revalidate cargo and destination before each transfer.
 # - Verify transfer results through the Transfer Executor.
 # - Stop processing on unverified transfers without automatic retry.
@@ -34,29 +35,47 @@ def make_result(success, status, message, **kwargs):
 
 def get_pioneer_cargo(pioneer):
 
-    totals = {}
+    variants = []
 
     for stack in pioneer.cargo.stacks():
 
         if stack.count <= 0:
             continue
 
-        if stack.properties:
-            return None, "unsupported_properties"
-
         item_id = stack.id
+        properties = stack.properties
 
-        totals[item_id] = (
-            totals.get(item_id, 0) + stack.count
-        )
+        existing = None
 
-    return totals, "ok"
+        for variant in variants:
+
+            if (
+                variant["item_id"] == item_id
+                and variant["properties"] == properties
+            ):
+                existing = variant
+                break
+
+        if existing is None:
+
+            variants.append({
+                "item_id": item_id,
+                "properties": properties,
+                "quantity": stack.count,
+            })
+
+        else:
+
+            existing["quantity"] += stack.count
+
+    return variants, "ok"
 
 
 def revalidate_cargo(
     pioneer,
     item_id,
-    expected_quantity
+    expected_quantity,
+    properties=None
 ):
 
     try:
@@ -78,20 +97,27 @@ def revalidate_cargo(
         return make_result(
             False,
             status,
-            "Cargo contains unsupported item properties."
+            "Cargo could not be read."
         )
 
-    current_quantity = current_cargo.get(
-        item_id,
-        0
-    )
+    current_quantity = 0
+
+    for variant in current_cargo:
+
+        if (
+            variant["item_id"] == item_id
+            and variant["properties"] == properties
+        ):
+            current_quantity += variant["quantity"]
 
     if current_quantity != expected_quantity:
 
         return make_result(
             False,
             "cargo_quantity_changed",
-            "Cargo quantity changed before transfer.",
+            "Cargo variant quantity changed before transfer.",
+            item_id=item_id,
+            properties=properties,
             expected_quantity=expected_quantity,
             current_quantity=current_quantity
         )
@@ -99,7 +125,9 @@ def revalidate_cargo(
     return make_result(
         True,
         "ok",
-        "Cargo quantity verified",
+        "Cargo variant quantity verified",
+        item_id=item_id,
+        properties=properties,
         current_quantity=current_quantity
     )
 
@@ -107,7 +135,8 @@ def revalidate_cargo(
 def find_destination(
     outpost_id,
     item_id,
-    quantity
+    quantity,
+    properties=None
 ):
 
     try:
@@ -117,6 +146,7 @@ def find_destination(
             [{
                 "item_id": item_id,
                 "quantity": quantity,
+                "properties": properties,
             }]
         )
 
@@ -285,7 +315,7 @@ def deliver_cargo(
         return make_result(
             False,
             cargo_status,
-            "Cargo contains unsupported item properties.",
+            "Cargo could not be read.",
             pioneer_id=pioneer_id
         )
 
@@ -301,12 +331,17 @@ def deliver_cargo(
 
     results = []
 
-    for item_id, quantity in cargo.items():
+    for variant in cargo:
+
+        item_id = variant["item_id"]
+        properties = variant["properties"]
+        quantity = variant["quantity"]
 
         validation = revalidate_cargo(
             pioneer,
             item_id,
-            quantity
+            quantity,
+            properties
         )
 
         if not validation.get("success"):
@@ -317,13 +352,15 @@ def deliver_cargo(
                 validation.get("message"),
                 pioneer_id=pioneer_id,
                 items=results,
-                failed_item=item_id
+                failed_item=item_id,
+                failed_properties=properties
             )
 
         destination = find_destination(
             outpost_id,
             item_id,
-            quantity
+            quantity,
+            properties
         )
 
         if not destination.get("success"):
@@ -335,13 +372,15 @@ def deliver_cargo(
                 pioneer_id=pioneer_id,
                 items=results,
                 failed_item=item_id,
+                failed_properties=properties,
                 destination_result=destination
             )
 
         validation = revalidate_cargo(
             pioneer,
             item_id,
-            quantity
+            quantity,
+            properties
         )
 
         if not validation.get("success"):
@@ -352,13 +391,15 @@ def deliver_cargo(
                 validation.get("message"),
                 pioneer_id=pioneer_id,
                 items=results,
-                failed_item=item_id
+                failed_item=item_id,
+                failed_properties=properties
             )
 
         destination = find_destination(
             outpost_id,
             item_id,
-            quantity
+            quantity,
+            properties
         )
 
         if not destination.get("success"):
@@ -370,6 +411,7 @@ def deliver_cargo(
                 pioneer_id=pioneer_id,
                 items=results,
                 failed_item=item_id,
+                failed_properties=properties,
                 destination_result=destination
             )
 
@@ -383,7 +425,8 @@ def deliver_cargo(
                 equipment_id,
                 item_id,
                 quantity,
-                pioneer_id=pioneer_id
+                pioneer_id=pioneer_id,
+                properties=properties
             )
 
         except Exception as error:
@@ -395,12 +438,14 @@ def deliver_cargo(
                 pioneer_id=pioneer_id,
                 items=results,
                 failed_item=item_id,
+                failed_properties=properties,
                 equipment_id=equipment_id,
                 retry_required=False
             )
 
         results.append({
             "item_id": item_id,
+            "properties": properties,
             "quantity": quantity,
             "equipment_id": equipment_id,
             "transfer": transfer,
@@ -415,6 +460,7 @@ def deliver_cargo(
                 pioneer_id=pioneer_id,
                 items=results,
                 failed_item=item_id,
+                failed_properties=properties,
                 equipment_id=equipment_id,
                 retry_required=False
             )
@@ -422,7 +468,7 @@ def deliver_cargo(
     return make_result(
         True,
         "completed",
-        "All Pioneer cargo was delivered and verified.",
+        "All Pioneer cargo variants were delivered and verified.",
         pioneer_id=pioneer_id,
         items=results
     )

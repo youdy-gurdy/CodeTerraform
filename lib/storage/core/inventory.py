@@ -1,11 +1,12 @@
 # ==========================================
 # STORAGE MANAGER
-# INVENTORY SCANNER v1.0
+# INVENTORY SCANNER v1.1
 #
 # DESIGN:
 # - Discover outposts and scan their storage equipment.
 # - Aggregate physical and global inventory data.
-# - Provide backward-compatible inventory results.
+# - Preserve item variants by exact properties.
+# - Keep existing item-level totals backward compatible.
 # - Keep inventory operations read-only.
 # ==========================================
 
@@ -25,6 +26,38 @@ def add_material_totals(target, stacks):
         )
 
 
+def add_variant_totals(target, stacks):
+
+    for stack in stacks:
+
+        item_id = stack["item_id"]
+        properties = stack.get("properties")
+        count = stack["count"]
+
+        existing = None
+
+        for variant in target:
+
+            if (
+                variant["item_id"] == item_id
+                and variant["properties"] == properties
+            ):
+                existing = variant
+                break
+
+        if existing is None:
+
+            target.append({
+                "item_id": item_id,
+                "properties": properties,
+                "count": count,
+            })
+
+        else:
+
+            existing["count"] += count
+
+
 def create_totals():
 
     return {
@@ -32,6 +65,7 @@ def create_totals():
         "capacity": 0,
         "space": 0,
         "material_totals": {},
+        "variant_totals": [],
     }
 
 
@@ -45,6 +79,7 @@ def create_outpost_entry(outpost_id, outpost_name):
         "capacity": 0,
         "space": 0,
         "material_totals": {},
+        "variant_totals": [],
         "equipment": [],
         "global_inventory_included": False,
     }
@@ -102,12 +137,14 @@ def scan_inventory(outpost_ids=None):
             "all_totals": {
                 "count": 0,
                 "material_totals": {},
+                "variant_totals": [],
                 "physical_capacity": 0,
                 "physical_space": 0,
                 "inventory_slot_capacity": 0,
                 "inventory_empty_slots": 0,
             },
             "material_totals": {},
+            "variant_totals": [],
             "base_totals": {},
             "equipment": [],
             "capacity": 0,
@@ -217,8 +254,18 @@ def scan_inventory(outpost_ids=None):
                 result["stacks"]
             )
 
+            add_variant_totals(
+                physical_totals["variant_totals"],
+                result["stacks"]
+            )
+
             add_material_totals(
                 base["material_totals"],
+                result["stacks"]
+            )
+
+            add_variant_totals(
+                base["variant_totals"],
                 result["stacks"]
             )
 
@@ -248,6 +295,11 @@ def scan_inventory(outpost_ids=None):
             global_inventory["stacks"]
         )
 
+        add_variant_totals(
+            inventory_totals["variant_totals"],
+            global_inventory["stacks"]
+        )
+
     except Exception as error:
 
         scan_errors.append({
@@ -264,6 +316,11 @@ def scan_inventory(outpost_ids=None):
 
         add_material_totals(
             home["material_totals"],
+            global_inventory["stacks"]
+        )
+
+        add_variant_totals(
+            home["variant_totals"],
             global_inventory["stacks"]
         )
 
@@ -290,12 +347,25 @@ def scan_inventory(outpost_ids=None):
             all_material_totals.get(item_id, 0) + count
         )
 
+    all_variant_totals = []
+
+    add_variant_totals(
+        all_variant_totals,
+        physical_totals["variant_totals"]
+    )
+
+    add_variant_totals(
+        all_variant_totals,
+        inventory_totals["variant_totals"]
+    )
+
     all_totals = {
         "count": (
             physical_totals["count"]
             + inventory_totals["count"]
         ),
         "material_totals": all_material_totals,
+        "variant_totals": all_variant_totals,
         "physical_capacity": physical_totals["capacity"],
         "physical_space": physical_totals["space"],
         "inventory_slot_capacity": inventory_totals["capacity"],
@@ -318,6 +388,7 @@ def scan_inventory(outpost_ids=None):
         "discovered_outposts": list(discovered_outposts.keys()),
         "all_totals": all_totals,
         "material_totals": all_material_totals,
+        "variant_totals": all_variant_totals,
         "base_totals": outpost_totals,
         "equipment": scanned_equipment,
         "capacity": physical_totals["capacity"],

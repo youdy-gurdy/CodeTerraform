@@ -1,39 +1,70 @@
 # ==========================================
 # STORAGE MANAGER
-# DESTINATION MANAGER v1.1
+# DESTINATION MANAGER v1.2
 #
 # DESIGN:
-# - Allocate item destinations within an outpost.
-# - Prioritize existing material slots.
+# - Allocate destinations by exact item properties.
+# - Prioritize existing matching material slots.
 # - Support multiple destination requests without reservations.
 # ==========================================
 
 from .query import get_inventory_snapshot
 
 
+def properties_match(left, right):
+    return left == right
+
+
+def request_matches(left, right):
+    return (
+        left["item_id"] == right["item_id"]
+        and properties_match(
+            left.get("properties"),
+            right.get("properties")
+        )
+    )
+
+
 def normalize_requests(items):
 
-    requests = {}
-    order = []
+    requests = []
 
     for item in items:
 
         item_id = item["item_id"]
         quantity = item["quantity"]
+        properties = item.get("properties")
 
-        if item_id not in requests:
-            requests[item_id] = 0
-            order.append(item_id)
+        if quantity <= 0:
+            continue
 
-        requests[item_id] += quantity
+        existing = None
 
-    return [
-        {
-            "item_id": item_id,
-            "quantity": requests[item_id]
-        }
-        for item_id in order
-    ]
+        for request in requests:
+
+            if request_matches(
+                request,
+                {
+                    "item_id": item_id,
+                    "properties": properties,
+                }
+            ):
+                existing = request
+                break
+
+        if existing is None:
+
+            requests.append({
+                "item_id": item_id,
+                "quantity": quantity,
+                "properties": properties,
+            })
+
+        else:
+
+            existing["quantity"] += quantity
+
+    return requests
 
 
 def allocate_destinations(equipment_list, requests):
@@ -42,16 +73,17 @@ def allocate_destinations(equipment_list, requests):
 
     used_equipment = set()
 
-    item_locations = {}
     warehouse_empty_slots = {}
 
-    duplicate_material_slots = {}
+    variant_locations = {}
+    duplicate_variant_slots = {}
 
     for equipment in equipment_list:
 
         equipment_id = equipment["id"]
+        equipment_type = equipment["type"]
 
-        if equipment["type"] == "warehouse":
+        if equipment_type == "warehouse":
 
             warehouse_empty_slots[equipment_id] = (
                 equipment.get("empty_slots", 0)
@@ -59,59 +91,130 @@ def allocate_destinations(equipment_list, requests):
 
         for stack in equipment.get("stacks", []):
 
-            item_id = stack["item_id"]
+            item_id = stack.get("item_id")
 
             if not item_id:
                 continue
 
-            if stack.get("properties") is not None:
-                continue
+            variant = {
+                "item_id": item_id,
+                "properties": stack.get("properties"),
+            }
 
-            if item_id not in item_locations:
-                item_locations[item_id] = []
+            location_entry = None
 
-            if equipment_id not in item_locations[item_id]:
-                item_locations[item_id].append(equipment_id)
+            for entry in variant_locations.get(item_id, []):
 
-            if equipment["type"] == "warehouse":
+                if properties_match(
+                    entry["properties"],
+                    variant["properties"]
+                ):
+                    location_entry = entry
+                    break
 
-                duplicate_material_slots.setdefault(
-                    equipment_id, {}
+            if location_entry is None:
+
+                location_entry = {
+                    "properties": variant["properties"],
+                    "equipment_ids": [],
+                }
+
+                variant_locations.setdefault(
+                    item_id, []
+                ).append(location_entry)
+
+            if equipment_id not in location_entry["equipment_ids"]:
+
+                location_entry["equipment_ids"].append(
+                    equipment_id
                 )
 
-                duplicate_material_slots[equipment_id].setdefault(
-                    item_id, 0
+            if equipment_type == "warehouse":
+
+                duplicate_variant_slots.setdefault(
+                    equipment_id, []
                 )
 
-                duplicate_material_slots[equipment_id][item_id] += 1
+                slot_entry = None
+
+                for entry in duplicate_variant_slots[equipment_id]:
+
+                    if (
+                        entry["item_id"] == item_id
+                        and properties_match(
+                            entry["properties"],
+                            variant["properties"]
+                        )
+                    ):
+                        slot_entry = entry
+                        break
+
+                if slot_entry is None:
+
+                    duplicate_variant_slots[equipment_id].append({
+                        "item_id": item_id,
+                        "properties": variant["properties"],
+                        "count": 0,
+                    })
+
+                    slot_entry = (
+                        duplicate_variant_slots[equipment_id][-1]
+                    )
+
+                slot_entry["count"] += 1
 
     for request in requests:
 
         item_id = request["item_id"]
         quantity = request["quantity"]
+        properties = request.get("properties")
 
         allocated = 0
         destination = None
         reason = ""
 
-        existing_locations = item_locations.get(item_id, [])
+        matching_locations = []
 
-        duplicate_in_warehouse = any(
-            slot_counts.get(item_id, 0) > 1
-            for slot_counts in duplicate_material_slots.values()
-        )
+        for entry in variant_locations.get(item_id, []):
+
+            if properties_match(
+                entry["properties"],
+                properties
+            ):
+                matching_locations = entry["equipment_ids"]
+                break
+
+        duplicate_in_warehouse = False
+
+        for equipment_slots in duplicate_variant_slots.values():
+
+            for slot_entry in equipment_slots:
+
+                if (
+                    slot_entry["item_id"] == item_id
+                    and properties_match(
+                        slot_entry["properties"],
+                        properties
+                    )
+                    and slot_entry["count"] > 1
+                ):
+                    duplicate_in_warehouse = True
+                    break
+
+            if duplicate_in_warehouse:
+                break
 
         if duplicate_in_warehouse:
 
-            reason = "Duplicate material slots detected"
+            reason = "Duplicate material variant slots detected"
 
-        elif len(existing_locations) > 1:
+        elif len(matching_locations) > 1:
 
-            reason = "Item exists in multiple storage locations"
+            reason = "Item variant exists in multiple storage locations"
 
-        elif len(existing_locations) == 1:
+        elif len(matching_locations) == 1:
 
-            equipment_id = existing_locations[0]
+            equipment_id = matching_locations[0]
 
             target = next(
                 (
@@ -131,13 +234,18 @@ def allocate_destinations(equipment_list, requests):
                 existing_stacks = [
                     stack
                     for stack in target.get("stacks", [])
-                    if stack.get("item_id") == item_id
-                    and stack.get("properties") is None
+                    if (
+                        stack.get("item_id") == item_id
+                        and properties_match(
+                            stack.get("properties"),
+                            properties
+                        )
+                    )
                 ]
 
                 if len(existing_stacks) != 1:
 
-                    reason = "Invalid existing material slot count"
+                    reason = "Invalid existing material variant slot count"
 
                 else:
 
@@ -151,7 +259,7 @@ def allocate_destinations(equipment_list, requests):
 
                     if available_existing <= 0:
 
-                        reason = "Existing material slot is full"
+                        reason = "Existing material variant slot is full"
 
                     else:
 
@@ -166,10 +274,10 @@ def allocate_destinations(equipment_list, requests):
                             "equipment_type": "warehouse",
                             "quantity": allocated,
                             "slot_count": 0,
-                            "slot_index": stack.get("slot_index")
+                            "slot_index": stack.get("slot_index"),
                         }
 
-                        reason = "Existing material slot"
+                        reason = "Existing material variant slot"
 
             elif target["type"] == "storage_bin":
 
@@ -191,7 +299,7 @@ def allocate_destinations(equipment_list, requests):
                         "equipment_name": target["name"],
                         "equipment_type": "storage_bin",
                         "quantity": allocated,
-                        "slot_count": 1
+                        "slot_count": 1,
                     }
 
                     used_equipment.add(equipment_id)
@@ -235,7 +343,7 @@ def allocate_destinations(equipment_list, requests):
                     "equipment_type": "warehouse",
                     "quantity": allocated,
                     "slot_count": 1,
-                    "slot_index": None
+                    "slot_index": None,
                 }
 
                 reason = "Single Empty Warehouse Slot"
@@ -272,7 +380,7 @@ def allocate_destinations(equipment_list, requests):
                         "equipment_name": equipment["name"],
                         "equipment_type": "storage_bin",
                         "quantity": allocated,
-                        "slot_count": 1
+                        "slot_count": 1,
                     }
 
                     used_equipment.add(equipment_id)
@@ -288,6 +396,7 @@ def allocate_destinations(equipment_list, requests):
 
         results.append({
             "item_id": item_id,
+            "properties": properties,
             "requested": quantity,
             "allocated": allocated,
             "unallocated": unallocated,
@@ -297,7 +406,7 @@ def allocate_destinations(equipment_list, requests):
                 [destination]
                 if destination is not None
                 else []
-            )
+            ),
         })
 
     return results
@@ -313,7 +422,7 @@ def get_destinations(outpost_id, items):
             "success": False,
             "reason": "Inventory scan failed",
             "items": [],
-            "scan_errors": snapshot.get("errors", [])
+            "scan_errors": snapshot.get("errors", []),
         }
 
     known_outposts = snapshot.get("discovered_outposts", [])
@@ -324,7 +433,7 @@ def get_destinations(outpost_id, items):
             "success": False,
             "reason": "Outpost not found",
             "items": [],
-            "scan_errors": []
+            "scan_errors": [],
         }
 
     equipment_list = [
@@ -353,18 +462,24 @@ def get_destinations(outpost_id, items):
             else "Some items remain unallocated"
         ),
         "outpost_id": outpost_id,
-        "items": results
+        "items": results,
     }
 
 
-def get_destination(outpost_id, item_id, quantity):
+def get_destination(
+    outpost_id,
+    item_id,
+    quantity,
+    properties=None
+):
 
     result = get_destinations(
         outpost_id,
         [
             {
                 "item_id": item_id,
-                "quantity": quantity
+                "quantity": quantity,
+                "properties": properties,
             }
         ]
     )
@@ -379,6 +494,7 @@ def get_destination(outpost_id, item_id, quantity):
         "success": result["success"],
         "outpost_id": outpost_id,
         "item_id": item_id,
+        "properties": properties,
         "requested": quantity,
         "allocated": (
             item_result["allocated"]
@@ -395,5 +511,5 @@ def get_destination(outpost_id, item_id, quantity):
         "destinations": (
             item_result["destinations"]
             if item_result else []
-        )
+        ),
     }

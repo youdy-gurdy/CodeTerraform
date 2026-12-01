@@ -4,6 +4,7 @@
 #
 # DESIGN:
 # - Scan storage equipment and inventory.
+# - Preserve exact item stack properties.
 # - Provide unified read-only inventory data.
 # - Register equipment scanners through the registry.
 # ==========================================

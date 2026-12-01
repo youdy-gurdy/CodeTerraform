@@ -1,9 +1,10 @@
 # ==========================================
 # STORAGE MANAGER
-# TRANSFER EXECUTOR v1.0
+# TRANSFER EXECUTOR v1.1
 #
 # DESIGN:
 # - Execute transfers through source and destination adapters.
+# - Preserve exact item properties throughout transfers.
 # - Verify completed movement using the transfer API result.
 # - Revalidate transfer conditions immediately before execution.
 # - Support concurrent transfers without reservations.
@@ -172,6 +173,7 @@ def validate_adapter(
     component,
     item_id,
     quantity,
+    properties,
     role
 ):
 
@@ -180,7 +182,8 @@ def validate_adapter(
         valid, status, details = adapter.validate(
             component,
             item_id,
-            quantity
+            quantity,
+            properties
         )
 
         if not isinstance(details, dict):
@@ -192,6 +195,8 @@ def validate_adapter(
                 False,
                 status or "{}_validation_failed".format(role),
                 "{} validation failed".format(role.capitalize()),
+                item_id=item_id,
+                properties=properties,
                 **details
             ), None
 
@@ -202,7 +207,9 @@ def validate_adapter(
         return make_result(
             False,
             "{}_read_error".format(role),
-            str(error)
+            str(error),
+            item_id=item_id,
+            properties=properties
         ), None
 
 
@@ -210,7 +217,8 @@ def preflight_transfer(
     source_id,
     destination_id,
     item_id,
-    quantity
+    quantity,
+    properties=None
 ):
 
     request_error = validate_request(
@@ -248,6 +256,7 @@ def preflight_transfer(
         context["source"],
         item_id,
         quantity,
+        properties,
         "source"
     )
 
@@ -259,6 +268,7 @@ def preflight_transfer(
         context["destination"],
         item_id,
         quantity,
+        properties,
         "destination"
     )
 
@@ -274,6 +284,7 @@ def preflight_transfer(
         source_type=context["source_type"],
         destination_type=context["destination_type"],
         item_id=item_id,
+        properties=properties,
         quantity=quantity,
         source_count=source_details.get("source_count"),
         destination_count=destination_details.get(
@@ -314,7 +325,8 @@ def execute_transfer(
     source_id,
     destination_id,
     item_id,
-    quantity
+    quantity,
+    properties=None
 ):
 
     request_error = validate_request(
@@ -331,7 +343,8 @@ def execute_transfer(
         source_id,
         destination_id,
         item_id,
-        quantity
+        quantity,
+        properties
     )
 
     if not preflight.get("success"):
@@ -368,6 +381,7 @@ def execute_transfer(
         source,
         item_id,
         quantity,
+        properties,
         "source"
     )
 
@@ -379,6 +393,7 @@ def execute_transfer(
         destination,
         item_id,
         quantity,
+        properties,
         "destination"
     )
 
@@ -396,7 +411,8 @@ def execute_transfer(
             destination,
             destination_id,
             item_id,
-            quantity
+            quantity,
+            properties
         )
 
     except Exception as error:
@@ -498,6 +514,7 @@ def execute_transfer(
             source_type=context["source_type"],
             destination_type=context["destination_type"],
             item_id=item_id,
+            properties=properties,
             requested=quantity,
             moved=moved,
             transfer_status=transfer_status,
@@ -541,6 +558,7 @@ def execute_transfer(
         source_type=context["source_type"],
         destination_type=context["destination_type"],
         item_id=item_id,
+        properties=properties,
         requested=quantity,
         moved=moved,
         transfer_status=transfer_status,
@@ -561,20 +579,23 @@ def preflight_pioneer_delivery(
     equipment_id,
     item_id,
     quantity,
-    pioneer_id=DEFAULT_PIONEER_ID
+    pioneer_id=DEFAULT_PIONEER_ID,
+    properties=None
 ):
 
     result = preflight_transfer(
         pioneer_id,
         equipment_id,
         item_id,
-        quantity
+        quantity,
+        properties
     )
 
     result.update({
         "pioneer_id": pioneer_id,
         "equipment_id": equipment_id,
         "item_id": item_id,
+        "properties": properties,
         "quantity": quantity,
     })
 
@@ -585,24 +606,24 @@ def execute_pioneer_delivery(
     equipment_id,
     item_id,
     quantity,
-    pioneer_id=DEFAULT_PIONEER_ID
+    pioneer_id=DEFAULT_PIONEER_ID,
+    properties=None
 ):
 
     result = execute_transfer(
         pioneer_id,
         equipment_id,
         item_id,
-        quantity
+        quantity,
+        properties
     )
 
     result.update({
         "pioneer_id": pioneer_id,
         "equipment_id": equipment_id,
         "item_id": item_id,
+        "properties": properties,
         "quantity": quantity,
     })
-
-    if not result.get("success"):
-        return result
 
     return result
