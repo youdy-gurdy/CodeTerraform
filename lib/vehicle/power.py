@@ -1,5 +1,5 @@
 # ==========================================
-# MINING POWER v1.0
+# VEHICLE POWER v1.0
 # Battery management and charger discovery
 # ==========================================
 
@@ -8,12 +8,6 @@ RETRY_INTERVAL = 10
 
 
 def get_battery_chargers(outpost_id):
-    """
-    Find powered battery chargers at the specified outpost.
-
-    Returns:
-        List of powered charger IDs.
-    """
 
     chargers = []
 
@@ -50,12 +44,6 @@ def get_battery_chargers(outpost_id):
 
 
 def swap_batteries(pioneer, outpost_id):
-    """
-    Swap vehicle batteries using powered chargers.
-
-    Returns:
-        True when the battery target is reached.
-    """
 
     print("Starting battery swap")
 

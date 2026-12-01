@@ -1,5 +1,5 @@
 # ==========================================
-# MINING DELIVERY v1.0
+# VEHICLE DELIVERY v1.0
 # Storage Manager cargo delivery
 # ==========================================
 
@@ -9,12 +9,6 @@ RETRY_INTERVAL = 10
 
 
 def unload_cargo(pioneer, outpost_id):
-    """
-    Deliver all vehicle cargo to the specified outpost.
-
-    Returns:
-        True when cargo is empty.
-    """
 
     print("Starting Storage Manager delivery")
 

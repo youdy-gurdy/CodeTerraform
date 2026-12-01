@@ -1,5 +1,5 @@
 # ==========================================
-# MINING NAVIGATION v1.0
+# VEHICLE NAVIGATION v1.0
 # Vehicle navigation and base return
 # ==========================================
 
@@ -8,22 +8,16 @@ ARRIVAL_DISTANCE = 2
 POLL_INTERVAL = 5
 
 
-def travel_to_mine(pioneer, mine_x, mine_y):
-    """
-    Travel to the mining site.
+def travel_to(pioneer, target_x, target_y):
 
-    Returns:
-        start_wh, end_wh
-    """
-
-    print("Traveling to mining site")
+    print("Traveling to target")
 
     start_wh = pioneer.battery.wh()
 
-    pioneer.nav.set_target(mine_x, mine_y)
+    pioneer.nav.set_target(target_x, target_y)
     pioneer.nav.set_throttle(THROTTLE)
 
-    while pioneer.nav.get_distance_to(mine_x, mine_y) > ARRIVAL_DISTANCE:
+    while pioneer.nav.get_distance_to(target_x, target_y) > ARRIVAL_DISTANCE:
 
         print("Traveling:", pioneer.battery.wh(), "Wh")
         sleep(POLL_INTERVAL)
@@ -32,23 +26,13 @@ def travel_to_mine(pioneer, mine_x, mine_y):
 
     end_wh = pioneer.battery.wh()
 
-    print("Mining site reached")
-    print(
-        "Outbound battery consumption:",
-        round(start_wh - end_wh, 2),
-        "Wh"
-    )
+    print("Target reached")
+    print("Travel consumption:", round(start_wh - end_wh, 2), "Wh")
 
     return start_wh, end_wh
 
 
 def return_to_base(pioneer, base_x, base_y):
-    """
-    Return to the specified base coordinates.
-
-    Returns:
-        start_wh, end_wh
-    """
 
     start_wh = pioneer.battery.wh()
 
@@ -68,11 +52,7 @@ def return_to_base(pioneer, base_x, base_y):
     end_wh = pioneer.battery.wh()
 
     print("Base reached")
-    print(
-        "Return battery consumption:",
-        round(start_wh - end_wh, 2),
-        "Wh"
-    )
-    print("Return battery remaining:", round(end_wh, 2), "Wh")
+    print("Return consumption:", round(start_wh - end_wh, 2), "Wh")
+    print("Battery remaining:", round(end_wh, 2), "Wh")
 
     return start_wh, end_wh
