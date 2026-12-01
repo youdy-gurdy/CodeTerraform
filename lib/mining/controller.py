@@ -1,12 +1,13 @@
 # ==========================================
-# MINING CONTROLLER v1.0
+# MINING CONTROLLER v1.1
 # Continuous mining cycle orchestration
 # ==========================================
 
 from .navigation import travel_to_mine, return_to_base
 from .operations import mine_resources
 from .delivery import unload_cargo
-from .power import get_battery_chargers, swap_batteries
+from .power import swap_batteries
+from .site_selection import find_nearest_mining_site
 
 
 BATTERY_HOLDER_MODULE = "battery_holder_small"
@@ -30,11 +31,9 @@ def check_equipment(pioneer):
 
     missing = []
 
-    # Navigation module
     if "nav_module" not in module_ids:
         missing.append("Navigation module")
 
-    # Small battery holder
     battery_holder_slots = [
         slot
         for slot in modules
@@ -44,7 +43,6 @@ def check_equipment(pioneer):
     if not battery_holder_slots:
         missing.append("Small battery holder")
 
-    # Portable batteries
     battery_count = sum(
         slot.internal_items.count("portable_battery")
         for slot in battery_holder_slots
@@ -58,7 +56,6 @@ def check_equipment(pioneer):
             + str(battery_count)
         )
 
-    # Industrial drill
     if "drill_module_industrial" not in module_ids:
         missing.append("Industrial drill")
 
@@ -76,33 +73,38 @@ def check_equipment(pioneer):
     return True
 
 
-def run(pioneer, mine_x, mine_y, outpost_id):
+def run(pioneer, mine_x=None, mine_y=None, outpost_id=None, item_id=None):
     """
     Run continuous mining.
-
-    Args:
-        pioneer: Pioneer component
-        mine_x: Mining site X coordinate
-        mine_y: Mining site Y coordinate
-        outpost_id: Base outpost ID
     """
 
-    print("=== CONTINUOUS MINING V1.0 ===")
+    if item_id is not None:
+        if outpost_id is None:
+            print("Outpost ID required")
+            return False
+        mining_mode = "item"
+    elif isinstance(mine_x, str) and isinstance(mine_y, str) and outpost_id is None:
+        item_id = mine_x
+        outpost_id = mine_y
+        mining_mode = "item"
+    elif mine_x is not None and mine_y is not None and outpost_id is not None:
+        mining_mode = "coordinates"
+    else:
+        print("Invalid mining target")
+        return False
+
+    print("=== CONTINUOUS MINING V1.1 ===")
     print("Pioneer:", pioneer.id)
     print("Outpost:", outpost_id)
-    print("Mining target:", mine_x, mine_y)
 
-    # --------------------------------------
-    # EQUIPMENT CHECK
-    # --------------------------------------
+    if mining_mode == "item":
+        print("Mining resource:", item_id)
+    else:
+        print("Mining target:", mine_x, mine_y)
 
     if not check_equipment(pioneer):
         print("Mining aborted: equipment check failed")
         return False
-
-    # --------------------------------------
-    # BASE RESOLUTION
-    # --------------------------------------
 
     outpost = get_component(outpost_id)
 
@@ -115,13 +117,6 @@ def run(pioneer, mine_x, mine_y, outpost_id):
     base_y = base_coords[1]
 
     print("Base coordinates:", base_x, base_y)
-
-    initial_chargers = get_battery_chargers(outpost_id)
-    print("Detected Battery Chargers:", initial_chargers)
-
-    # --------------------------------------
-    # STARTUP
-    # --------------------------------------
 
     print("Startup return")
 
@@ -141,9 +136,16 @@ def run(pioneer, mine_x, mine_y, outpost_id):
         outpost_id
     )
 
-    # --------------------------------------
-    # MAIN LOOP
-    # --------------------------------------
+    if mining_mode == "item":
+        target = find_nearest_mining_site(pioneer, item_id)
+
+        if target is None:
+            print("Mining aborted: no suitable mining site")
+            return False
+
+        mine_x, mine_y = target
+
+    print("Mining target:", mine_x, mine_y)
 
     while True:
 
@@ -158,10 +160,6 @@ def run(pioneer, mine_x, mine_y, outpost_id):
             "Wh"
         )
 
-        # ----------------------------------
-        # TRAVEL TO MINING SITE
-        # ----------------------------------
-
         travel_start_wh, travel_end_wh = travel_to_mine(
             pioneer,
             mine_x,
@@ -169,10 +167,6 @@ def run(pioneer, mine_x, mine_y, outpost_id):
         )
 
         travel_consumed = travel_start_wh - travel_end_wh
-
-        # ----------------------------------
-        # MINING
-        # ----------------------------------
 
         mined, mining_start_wh, mining_end_wh = mine_resources(
             pioneer,
@@ -182,19 +176,11 @@ def run(pioneer, mine_x, mine_y, outpost_id):
 
         mining_consumed = mining_start_wh - mining_end_wh
 
-        # ----------------------------------
-        # RETURN TO BASE
-        # ----------------------------------
-
         return_start_wh, return_end_wh = return_to_base(
             pioneer,
             base_x,
             base_y
         )
-
-        # ----------------------------------
-        # BATTERY REPORT
-        # ----------------------------------
 
         total_consumed = cycle_start_wh - return_end_wh
 
@@ -214,18 +200,10 @@ def run(pioneer, mine_x, mine_y, outpost_id):
         print("Battery remaining at base:", round(return_end_wh, 2), "Wh")
         print("Mining operations:", mined)
 
-        # ----------------------------------
-        # DELIVERY
-        # ----------------------------------
-
         unload_cargo(
             pioneer,
             outpost_id
         )
-
-        # ----------------------------------
-        # BATTERY MANAGEMENT
-        # ----------------------------------
 
         swap_batteries(
             pioneer,
