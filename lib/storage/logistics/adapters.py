@@ -1,19 +1,23 @@
 # ==========================================
 # STORAGE MANAGER
-# TRANSFER ADAPTERS v1.2
+# TRANSFER ADAPTERS v1.3
 #
 # DESIGN:
 # - Transfer exact item variants across supported equipment.
 # - Preserve item properties through source and destination APIs.
 # - Validate variant-specific inventory and destination capacity.
 # - Verify InputSlot connections and retry busy transfers.
-# - Operate without reservations.
 # ==========================================
 
 SMELTER_INPUT_CAPACITY = 50
 
 INPUT_BUSY_MAX_WAIT = 60
 INPUT_BUSY_RETRY_INTERVAL = 2
+
+BATTERY_ITEM_IDS = (
+    "portable_battery",
+    "large_portable_battery",
+)
 
 
 def get_value(obj, key, default=None):
@@ -49,11 +53,7 @@ def get_item_count(container, item_id, properties=None):
     return total
 
 
-def get_source_count(
-    source,
-    item_id,
-    properties=None
-):
+def get_source_count(source, item_id, properties=None):
 
     if hasattr(source, "cargo"):
 
@@ -97,6 +97,37 @@ def get_destination_count(
         )
 
     return destination.count(item_id)
+
+
+def is_battery_charger(equipment):
+
+    return (
+        hasattr(equipment, "slots")
+        and hasattr(equipment, "charge")
+        and hasattr(equipment, "get_slot_count")
+        and hasattr(equipment, "get_bay_count")
+        and hasattr(equipment, "input")
+        and hasattr(equipment, "output")
+    )
+
+
+def is_battery_item(item_id):
+
+    return item_id in BATTERY_ITEM_IDS
+
+
+def get_empty_charger_slots(charger):
+
+    empty_slots = 0
+
+    for slot in charger.slots():
+
+        item_id = get_value(slot, "item_id", "")
+
+        if not item_id:
+            empty_slots += 1
+
+    return empty_slots
 
 
 def transfer_input(
@@ -161,7 +192,6 @@ def transfer_input(
         remaining -= moved
 
         if status == "ok":
-
             return result, connection
 
         if status == "partial":
@@ -183,12 +213,7 @@ class PioneerSourceAdapter:
             and hasattr(equipment, "output")
         )
 
-    def count(
-        self,
-        equipment,
-        item_id,
-        properties=None
-    ):
+    def count(self, equipment, item_id, properties=None):
 
         return get_source_count(
             equipment,
@@ -253,6 +278,47 @@ class PioneerSourceAdapter:
         return result, connection
 
 
+class BatteryChargerSourceAdapter(PioneerSourceAdapter):
+
+    name = "battery_charger"
+
+    def supports(self, equipment):
+
+        return is_battery_charger(equipment)
+
+    def count(self, equipment, item_id, properties=None):
+
+        if not is_battery_item(item_id):
+            return 0
+
+        return get_item_count(
+            equipment.output,
+            item_id,
+            properties
+        )
+
+    def validate(
+        self,
+        equipment,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        if not is_battery_item(item_id):
+
+            return False, "unsupported_battery_item", {
+                "item_id": item_id,
+            }
+
+        return super().validate(
+            equipment,
+            item_id,
+            quantity,
+            properties
+        )
+
+
 class SmelterSourceAdapter:
 
     name = "smelter"
@@ -267,12 +333,7 @@ class SmelterSourceAdapter:
             and hasattr(equipment, "get_progress")
         )
 
-    def count(
-        self,
-        equipment,
-        item_id,
-        properties=None
-    ):
+    def count(self, equipment, item_id, properties=None):
 
         return get_item_count(
             equipment.output,
@@ -350,12 +411,7 @@ class FabricatorSourceAdapter:
             and hasattr(equipment, "get_recipe_inputs")
         )
 
-    def count(
-        self,
-        equipment,
-        item_id,
-        properties=None
-    ):
+    def count(self, equipment, item_id, properties=None):
 
         return get_item_count(
             equipment.output,
@@ -431,12 +487,7 @@ class InventorySourceAdapter:
             and not hasattr(equipment, "cargo")
         )
 
-    def count(
-        self,
-        equipment,
-        item_id,
-        properties=None
-    ):
+    def count(self, equipment, item_id, properties=None):
 
         return get_item_count(
             equipment,
@@ -504,14 +555,10 @@ class WarehouseSourceAdapter:
             and hasattr(equipment, "space_for")
             and hasattr(equipment, "slots")
             and not hasattr(equipment, "cargo")
+            and not is_battery_charger(equipment)
         )
 
-    def count(
-        self,
-        equipment,
-        item_id,
-        properties=None
-    ):
+    def count(self, equipment, item_id, properties=None):
 
         return get_item_count(
             equipment,
@@ -559,6 +606,7 @@ class WarehouseSourceAdapter:
             hasattr(destination, "transfer_to")
             and hasattr(destination, "has_space")
             and not hasattr(destination, "cargo")
+            and not is_battery_charger(destination)
         ):
 
             result = source.transfer_to(
@@ -585,6 +633,7 @@ class WarehouseSourceAdapter:
 
 
 SOURCE_ADAPTERS = [
+    BatteryChargerSourceAdapter(),
     PioneerSourceAdapter(),
     SmelterSourceAdapter(),
     FabricatorSourceAdapter(),
@@ -694,12 +743,7 @@ class PioneerDestinationAdapter:
             and hasattr(equipment, "battery")
         )
 
-    def count(
-        self,
-        equipment,
-        item_id,
-        properties=None
-    ):
+    def count(self, equipment, item_id, properties=None):
 
         return get_destination_count(
             equipment,
@@ -743,6 +787,65 @@ class PioneerDestinationAdapter:
             ),
             "destination_capacity": capacity,
             "destination_space": available,
+        }
+
+
+class BatteryChargerDestinationAdapter:
+
+    name = "battery_charger"
+
+    def supports(self, equipment):
+
+        return is_battery_charger(equipment)
+
+    def count(self, equipment, item_id, properties=None):
+
+        if not is_battery_item(item_id):
+            return 0
+
+        return get_item_count(
+            equipment.output,
+            item_id,
+            properties
+        )
+
+    def validate(
+        self,
+        equipment,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        if not is_battery_item(item_id):
+
+            return False, "unsupported_battery_item", {
+                "item_id": item_id,
+            }
+
+        empty_slots = get_empty_charger_slots(equipment)
+
+        if empty_slots < quantity:
+
+            return False, "destination_insufficient_space", {
+                "destination_count": self.count(
+                    equipment,
+                    item_id,
+                    properties
+                ),
+                "destination_capacity": equipment.get_slot_count(),
+                "destination_space": empty_slots,
+                "required": quantity,
+            }
+
+        return True, "ok", {
+            "destination_count": self.count(
+                equipment,
+                item_id,
+                properties
+            ),
+            "destination_capacity": equipment.get_slot_count(),
+            "destination_space": empty_slots,
         }
 
 
@@ -914,12 +1017,7 @@ class InventoryDestinationAdapter:
             and not hasattr(equipment, "cargo")
         )
 
-    def count(
-        self,
-        equipment,
-        item_id,
-        properties=None
-    ):
+    def count(self, equipment, item_id, properties=None):
 
         return get_item_count(
             equipment,
@@ -987,14 +1085,10 @@ class WarehouseDestinationAdapter:
             and hasattr(equipment, "space_for")
             and hasattr(equipment, "slots")
             and not hasattr(equipment, "cargo")
+            and not is_battery_charger(equipment)
         )
 
-    def count(
-        self,
-        equipment,
-        item_id,
-        properties=None
-    ):
+    def count(self, equipment, item_id, properties=None):
 
         return get_item_count(
             equipment,
@@ -1051,6 +1145,7 @@ class WarehouseDestinationAdapter:
 
 DESTINATION_ADAPTERS = [
     SupplyDockDestinationAdapter(),
+    BatteryChargerDestinationAdapter(),
     PioneerDestinationAdapter(),
     SmelterDestinationAdapter(),
     FabricatorDestinationAdapter(),

@@ -1,23 +1,30 @@
 # ==========================================
 # STORAGE MANAGER
-# TRANSFER EXECUTOR v1.1
+# TRANSFER EXECUTOR v1.2
 #
 # DESIGN:
 # - Execute transfers through source and destination adapters.
 # - Preserve exact item properties throughout transfers.
 # - Verify completed movement using the transfer API result.
 # - Revalidate transfer conditions immediately before execution.
-# - Support concurrent transfers without reservations.
+# - Restrict Battery Charger transfer routes.
 # - Treat Supply Dock transfers as accepted pending shipment verification.
 # ==========================================
 
 from .adapters import (
     get_source_adapter,
     get_destination_adapter,
+    get_item_count,
+    is_battery_item,
+    transfer_input,
 )
 
 
 DEFAULT_PIONEER_ID = "pioneer_1"
+
+BATTERY_CHARGER_ALLOWED_PEERS = (
+    "warehouse",
+)
 
 
 def make_result(success, status, message, **kwargs):
@@ -54,6 +61,23 @@ def get_transfer_components(source_id, destination_id):
         return None, None, "destination_missing"
 
     return source, destination, "ok"
+
+
+def validate_transfer_route(source_type, destination_type):
+
+    source_is_charger = source_type == "battery_charger"
+    destination_is_charger = destination_type == "battery_charger"
+
+    if not source_is_charger and not destination_is_charger:
+        return True
+
+    if source_is_charger and destination_is_charger:
+        return False
+
+    if source_is_charger:
+        return destination_type in BATTERY_CHARGER_ALLOWED_PEERS
+
+    return source_type in BATTERY_CHARGER_ALLOWED_PEERS
 
 
 def resolve_transfer_context(source_id, destination_id):
@@ -107,6 +131,21 @@ def resolve_transfer_context(source_id, destination_id):
             "unsupported_destination",
             "Destination equipment is not supported",
             destination_id=destination_id
+        )
+
+    if not validate_transfer_route(
+        source_adapter.name,
+        destination_adapter.name
+    ):
+
+        return None, make_result(
+            False,
+            "unsupported_transfer_route",
+            "Battery Charger transfers are limited to Warehouse",
+            source_id=source_id,
+            destination_id=destination_id,
+            source_type=source_adapter.name,
+            destination_type=destination_adapter.name
         )
 
     context = {
@@ -191,13 +230,16 @@ def validate_adapter(
 
         if not valid:
 
+            error_details = dict(details)
+
+            error_details.setdefault("item_id", item_id)
+            error_details.setdefault("properties", properties)
+
             return make_result(
                 False,
                 status or "{}_validation_failed".format(role),
                 "{} validation failed".format(role.capitalize()),
-                item_id=item_id,
-                properties=properties,
-                **details
+                **error_details
             ), None
 
         return None, details
@@ -213,12 +255,82 @@ def validate_adapter(
         ), None
 
 
+def validate_source_adapter(
+    adapter,
+    component,
+    item_id,
+    quantity,
+    properties,
+    local_output_slot=None
+):
+
+    if (
+        adapter.name != "battery_charger"
+        or local_output_slot is None
+    ):
+
+        return validate_adapter(
+            adapter,
+            component,
+            item_id,
+            quantity,
+            properties,
+            "source"
+        )
+
+    if not is_battery_item(item_id):
+
+        return make_result(
+            False,
+            "unsupported_battery_item",
+            "Battery Charger supports battery items only",
+            item_id=item_id,
+            properties=properties
+        ), None
+
+    try:
+
+        source_count = get_item_count(
+            local_output_slot,
+            item_id,
+            properties
+        )
+
+        if source_count < quantity:
+
+            return make_result(
+                False,
+                "insufficient_stock",
+                "Source validation failed",
+                source_count=source_count,
+                required=quantity,
+                properties=properties,
+                item_id=item_id
+            ), None
+
+        return None, {
+            "source_count": source_count,
+            "properties": properties,
+        }
+
+    except Exception as error:
+
+        return make_result(
+            False,
+            "source_read_error",
+            str(error),
+            item_id=item_id,
+            properties=properties
+        ), None
+
+
 def preflight_transfer(
     source_id,
     destination_id,
     item_id,
     quantity,
-    properties=None
+    properties=None,
+    local_output_slot=None
 ):
 
     request_error = validate_request(
@@ -251,13 +363,26 @@ def preflight_transfer(
             destination_id=destination_id
         )
 
-    source_error, source_details = validate_adapter(
+    if (
+        context["source_type"] == "battery_charger"
+        and local_output_slot is None
+    ):
+
+        return make_result(
+            False,
+            "local_output_required",
+            "Battery Charger source validation requires the local Charger output slot",
+            source_id=source_id,
+            destination_id=destination_id
+        )
+
+    source_error, source_details = validate_source_adapter(
         context["source_adapter"],
         context["source"],
         item_id,
         quantity,
         properties,
-        "source"
+        local_output_slot
     )
 
     if source_error:
@@ -326,7 +451,9 @@ def execute_transfer(
     destination_id,
     item_id,
     quantity,
-    properties=None
+    properties=None,
+    local_input_slot=None,
+    local_output_slot=None
 ):
 
     request_error = validate_request(
@@ -344,7 +471,8 @@ def execute_transfer(
         destination_id,
         item_id,
         quantity,
-        properties
+        properties,
+        local_output_slot
     )
 
     if not preflight.get("success"):
@@ -376,13 +504,44 @@ def execute_transfer(
     source_adapter = context["source_adapter"]
     destination_adapter = context["destination_adapter"]
 
-    source_error, source_details = validate_adapter(
+    source_type = context["source_type"]
+    destination_type = context["destination_type"]
+
+    if (
+        source_type == "warehouse"
+        and destination_type == "battery_charger"
+        and local_input_slot is None
+    ):
+
+        return make_result(
+            False,
+            "local_input_required",
+            "Warehouse to Battery Charger transfer requires the local Charger input slot",
+            source_id=source_id,
+            destination_id=destination_id
+        )
+
+    if (
+        source_type == "battery_charger"
+        and destination_type == "warehouse"
+        and local_output_slot is None
+    ):
+
+        return make_result(
+            False,
+            "local_output_required",
+            "Battery Charger to Warehouse transfer requires the local Charger output slot",
+            source_id=source_id,
+            destination_id=destination_id
+        )
+
+    source_error, source_details = validate_source_adapter(
         source_adapter,
         source,
         item_id,
         quantity,
         properties,
-        "source"
+        local_output_slot
     )
 
     if source_error:
@@ -406,14 +565,51 @@ def execute_transfer(
 
     try:
 
-        transfer, connection = source_adapter.transfer(
-            source,
-            destination,
-            destination_id,
-            item_id,
-            quantity,
-            properties
-        )
+        if (
+            source_type == "warehouse"
+            and destination_type == "battery_charger"
+        ):
+
+            transfer, connection = transfer_input(
+                local_input_slot,
+                source_id,
+                item_id,
+                quantity,
+                properties
+            )
+
+        elif (
+            source_type == "battery_charger"
+            and destination_type == "warehouse"
+        ):
+
+            connection = local_output_slot.connect(
+                destination_id
+            )
+
+            if connection.status == "ok":
+
+                connected_id = local_output_slot.connected_id()
+
+                if connected_id == destination_id:
+
+                    transfer = local_output_slot.send(
+                        item_id,
+                        quantity,
+                        properties,
+                        "exact"
+                    )
+
+        else:
+
+            transfer, connection = source_adapter.transfer(
+                source,
+                destination,
+                destination_id,
+                item_id,
+                quantity,
+                properties
+            )
 
     except Exception as error:
 
