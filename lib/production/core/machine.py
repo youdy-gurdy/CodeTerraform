@@ -1,10 +1,11 @@
 # ==========================================
 # PRODUCTION
-# MACHINE ADAPTER v1.0
+# MACHINE ADAPTER v1.1
 #
 # DESIGN:
 # - Provide a unified interface for production machines.
 # - Abstract machine-specific access.
+# - Automatically connect local water supply for water recipes.
 # ==========================================
 
 from production.logistics.input_loader import load_recipe_inputs
@@ -139,8 +140,8 @@ class BaseMachineAdapter:
             buffer_type = buffer["type"]
             slot = buffer["slot"]
 
-            status[buffer_type + "_count"] = slot_total(slot)
-            status[buffer_type + "_items"] = slot_item_summary(slot)
+            status[buffer_type + "_count"] = slot_total(buffer["slot"])
+            status[buffer_type + "_items"] = slot_item_summary(buffer["slot"])
 
         return status
 
@@ -149,6 +150,48 @@ class FabricatorAdapter(BaseMachineAdapter):
 
     def outpost_id(self):
         return self.machine.outpost.id
+
+    def ensure_water_connection(self, recipe):
+
+        fluid_inputs = getattr(
+            recipe,
+            "fluid_inputs",
+            {}
+        ) or {}
+
+        if fluid_inputs.get("water_in", 0) <= 0:
+            return True, "Water supply not required"
+
+        outpost = self.machine.outpost
+        water_tank_ids = []
+
+        for ref in outpost.buildings("liquid_tank"):
+            tank = get_component(ref.id)
+
+            if tank.fluid() == "water":
+                water_tank_ids.append(ref.id)
+
+        connected_id = self.machine.water_in.connected_id()
+
+        if connected_id in water_tank_ids:
+            return True, "Water source already connected"
+
+        if not water_tank_ids:
+            return False, "No water tank found in outpost"
+
+        target_id = water_tank_ids[0]
+
+        result = self.machine.water_in.connect(target_id)
+
+        if getattr(result, "status", None) != "ok":
+            return False, "Water connection failed: " + str(
+                getattr(result, "message", result)
+            )
+
+        if self.machine.water_in.connected_id() != target_id:
+            return False, "Water connection verification failed"
+
+        return True, "Water connected: " + target_id
 
     def get_input_state(self):
 
@@ -162,17 +205,10 @@ class FabricatorAdapter(BaseMachineAdapter):
 
     def load_inputs(self, recipe, batches):
 
-        fluid_inputs = getattr(
-            recipe,
-            "fluid_inputs",
-            {}
-        ) or {}
+        success, message = self.ensure_water_connection(recipe)
 
-        if any(
-            amount > 0
-            for amount in fluid_inputs.values()
-        ):
-            return False, "Fluid supply is not configured"
+        if not success:
+            return False, message
 
         input_state = self.get_input_state()
 
