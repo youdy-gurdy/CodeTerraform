@@ -1,8 +1,9 @@
 # ==========================================
-# PRODUCTION MANAGER v1.1
+# PRODUCTION MANAGER v1.2
 #
 # DESIGN:
 # - Coordinate production across smelters and fabricators.
+# - Load unlocked recipes through the recipe manager.
 # - Recover worker state and dispatch validated production tasks.
 # ==========================================
 
@@ -35,8 +36,10 @@ from production.manager.controller import (
     process_results,
 )
 
+from production.manager.recipes import load_recipes
 
-OUTPOST_ID = "outpost_1"
+
+OUTPOST_ID = "outpost_4"
 
 COMMAND_PREFIX = "production.command."
 RESULT_CHANNEL = "production.result"
@@ -63,14 +66,30 @@ SMELTER_ITEMS = [
 ]
 
 FABRICATOR_ITEMS = [
+    "battery_cell",
+    "circuit_panel",
+    #"fertilizer",
+    "gas_pipe_bridge",
     "gas_pipe_segment",
+    #"liquid_pipe_bridge",
     "liquid_pipe_segment",
+    #"lubricant",
+    #"power_line_bridge",
     "power_line_segment",
+    "thermal_cap_kit",
+    #"water_pump",
 ]
 
 ACTIVE_PRODUCTION_ITEMS = (
     SMELTER_ITEMS + FABRICATOR_ITEMS
 )
+
+
+recipes = load_recipes()
+
+SMELTER_RECIPES = recipes["smelter_recipes"]
+FABRICATOR_RECIPES = recipes["fabricator_recipes"]
+RECIPE_SOURCES = recipes["sources"]
 
 
 comms = get_component("comms")
@@ -87,36 +106,6 @@ if outpost is None:
 
 if clock is None:
     raise RuntimeError("Clock component unavailable")
-
-
-notebook = get_component("notebook")
-
-if notebook is None:
-    raise RuntimeError("Data Archive unavailable")
-
-RECIPE_DATABASE = notebook.get(
-    "production.recipes",
-    {}
-)
-
-if not isinstance(RECIPE_DATABASE, dict):
-    raise RuntimeError("Invalid recipe database")
-
-SMELTER_RECIPES = RECIPE_DATABASE.get(
-    "smelter",
-    {}
-)
-
-FABRICATOR_RECIPES = RECIPE_DATABASE.get(
-    "fabricator",
-    {}
-)
-
-if not isinstance(SMELTER_RECIPES, dict):
-    raise RuntimeError("Invalid smelter recipes")
-
-if not isinstance(FABRICATOR_RECIPES, dict):
-    raise RuntimeError("Invalid fabricator recipes")
 
 
 worker_status = {}
@@ -136,12 +125,30 @@ order_counter = 0
 cycle = 0
 
 
-print("=== PRODUCTION MANAGER v1.1 ===")
+print("=== PRODUCTION MANAGER v1.2 ===")
 print("OUTPOST:", OUTPOST_ID)
 print("SMELTER: ENABLED")
 print("FABRICATOR: ENABLED")
-print("RECIPE SOURCE: DATA ARCHIVE")
-print("RECIPE KEY: production.recipes")
+print("RECIPE SOURCE: LIVE MACHINE API")
+
+print(
+    "SMELTER RECIPE SOURCE:",
+    RECIPE_SOURCES["smelter"]["machine_id"],
+    "OUTPOST:",
+    RECIPE_SOURCES["smelter"]["outpost_id"],
+    "RECIPES:",
+    len(SMELTER_RECIPES)
+)
+
+print(
+    "FABRICATOR RECIPE SOURCE:",
+    RECIPE_SOURCES["fabricator"]["machine_id"],
+    "OUTPOST:",
+    RECIPE_SOURCES["fabricator"]["outpost_id"],
+    "RECIPES:",
+    len(FABRICATOR_RECIPES)
+)
+
 print("FABRICATOR BYPRODUCT DELIVERY: WORKER MANAGED")
 print("BOOTSTRAP PRODUCTION: ONE BATCH")
 print("WORKER RECOVERY: ORPHAN AUTO-RECOVERY")
