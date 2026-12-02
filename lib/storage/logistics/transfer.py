@@ -1,6 +1,6 @@
 # ==========================================
 # STORAGE MANAGER
-# TRANSFER EXECUTOR v1.2
+# TRANSFER EXECUTOR v1.3
 #
 # DESIGN:
 # - Execute transfers through source and destination adapters.
@@ -8,7 +8,7 @@
 # - Verify completed movement using the transfer API result.
 # - Revalidate transfer conditions immediately before execution.
 # - Restrict Battery Charger transfer routes.
-# - Treat Supply Dock transfers as accepted pending shipment verification.
+# - Detect duplicate material variant slots after delivery.
 # ==========================================
 
 from .adapters import (
@@ -18,6 +18,9 @@ from .adapters import (
     is_battery_item,
     transfer_input,
 )
+
+from storage.core.destinations import get_destination
+from storage.core.query import get_inventory_snapshot
 
 
 DEFAULT_PIONEER_ID = "pioneer_1"
@@ -771,55 +774,381 @@ def execute_transfer(
     )
 
 
+def resolve_pioneer_destination(
+    outpost_id,
+    item_id,
+    quantity,
+    properties=None
+):
+
+    try:
+
+        result = get_destination(
+            outpost_id,
+            item_id,
+            quantity,
+            properties
+        )
+
+    except Exception as error:
+
+        return None, make_result(
+            False,
+            "destination_manager_error",
+            str(error),
+            outpost_id=outpost_id,
+            item_id=item_id,
+            properties=properties,
+            requested=quantity
+        )
+
+    if not isinstance(result, dict):
+
+        return None, make_result(
+            False,
+            "invalid_destination_result",
+            "Destination Manager returned an invalid result",
+            outpost_id=outpost_id,
+            item_id=item_id,
+            requested=quantity
+        )
+
+    allocated = result.get("allocated", 0)
+    unallocated = result.get("unallocated", quantity)
+
+    if (
+        not isinstance(allocated, int)
+        or isinstance(allocated, bool)
+        or allocated <= 0
+    ):
+
+        return None, make_result(
+            False,
+            "destination_unavailable",
+            result.get("reason", "No destination capacity available"),
+            outpost_id=outpost_id,
+            item_id=item_id,
+            properties=properties,
+            requested=quantity,
+            allocated=allocated,
+            unallocated=unallocated
+        )
+
+    destinations = result.get("destinations", [])
+
+    if (
+        not isinstance(destinations, list)
+        or len(destinations) != 1
+    ):
+
+        return None, make_result(
+            False,
+            "invalid_destination_allocation",
+            "Expected exactly one destination",
+            outpost_id=outpost_id,
+            item_id=item_id,
+            requested=quantity,
+            allocated=allocated,
+            unallocated=unallocated
+        )
+
+    destination = destinations[0]
+
+    if destination.get("equipment_type") != "warehouse":
+
+        return None, make_result(
+            False,
+            "warehouse_destination_required",
+            "Pioneer delivery is restricted to Warehouse destinations",
+            outpost_id=outpost_id,
+            item_id=item_id,
+            requested=quantity,
+            allocated=allocated,
+            unallocated=unallocated,
+            destination=destination
+        )
+
+    equipment_id = destination.get("equipment_id")
+
+    if not equipment_id:
+
+        return None, make_result(
+            False,
+            "invalid_destination_equipment",
+            "Destination equipment ID is missing",
+            outpost_id=outpost_id,
+            item_id=item_id,
+            requested=quantity,
+            allocated=allocated,
+            unallocated=unallocated
+        )
+
+    return {
+        "outpost_id": outpost_id,
+        "equipment_id": equipment_id,
+        "equipment_type": "warehouse",
+        "allocated": allocated,
+        "unallocated": unallocated,
+        "slot_index": destination.get("slot_index"),
+        "reason": result.get("reason"),
+        "destination_reason": destination.get("reason"),
+    }, None
+
+
+def inspect_pioneer_destination(
+    outpost_id,
+    item_id,
+    properties=None
+):
+
+    try:
+
+        snapshot = get_inventory_snapshot()
+
+    except Exception as error:
+
+        return None, make_result(
+            False,
+            "post_transfer_scan_error",
+            str(error),
+            outpost_id=outpost_id,
+            item_id=item_id
+        )
+
+    if (
+        not snapshot.get("success")
+        or snapshot.get("errors")
+    ):
+
+        return None, make_result(
+            False,
+            "post_transfer_scan_error",
+            "Inventory scan failed after Pioneer delivery",
+            outpost_id=outpost_id,
+            item_id=item_id,
+            scan_errors=snapshot.get("errors", [])
+        )
+
+    if outpost_id not in snapshot.get("discovered_outposts", []):
+
+        return None, make_result(
+            False,
+            "post_transfer_outpost_missing",
+            "Destination outpost was not found after delivery",
+            outpost_id=outpost_id,
+            item_id=item_id
+        )
+
+    matching_locations = []
+    matching_warehouse_slots = []
+
+    for equipment in snapshot.get("equipment", []):
+
+        if equipment.get("outpost_id") != outpost_id:
+            continue
+
+        equipment_type = equipment.get("type")
+
+        if equipment_type not in (
+            "warehouse",
+            "storage_bin",
+        ):
+            continue
+
+        matching_stacks = []
+
+        for stack in equipment.get("stacks", []):
+
+            if (
+                stack.get("item_id") == item_id
+                and stack.get("properties") == properties
+                and stack.get("count", 0) > 0
+            ):
+                matching_stacks.append(stack)
+
+        if not matching_stacks:
+            continue
+
+        matching_locations.append(equipment.get("id"))
+
+        if equipment_type == "warehouse":
+
+            for stack in matching_stacks:
+
+                matching_warehouse_slots.append({
+                    "equipment_id": equipment.get("id"),
+                    "slot_index": stack.get("slot_index"),
+                    "count": stack.get("count", 0),
+                })
+
+    if len(matching_warehouse_slots) > 1:
+
+        return None, make_result(
+            False,
+            "duplicate_material_variant_slots_detected",
+            "Duplicate material variant slots detected after Pioneer delivery",
+            outpost_id=outpost_id,
+            item_id=item_id,
+            properties=properties,
+            matching_locations=matching_locations,
+            matching_slots=matching_warehouse_slots,
+            review_required=True
+        )
+
+    if len(matching_locations) > 1:
+
+        return None, make_result(
+            False,
+            "multiple_material_locations_detected",
+            "Material variant exists in multiple storage locations",
+            outpost_id=outpost_id,
+            item_id=item_id,
+            properties=properties,
+            matching_locations=matching_locations,
+            review_required=True
+        )
+
+    return {
+        "outpost_id": outpost_id,
+        "item_id": item_id,
+        "properties": properties,
+        "matching_locations": matching_locations,
+        "matching_slots": matching_warehouse_slots,
+    }, None
+
+
 def preflight_pioneer_delivery(
-    equipment_id,
+    outpost_id,
     item_id,
     quantity,
     pioneer_id=DEFAULT_PIONEER_ID,
     properties=None
 ):
 
-    result = preflight_transfer(
+    request_error = validate_request(
         pioneer_id,
-        equipment_id,
+        outpost_id,
+        item_id,
+        quantity
+    )
+
+    if request_error:
+        return request_error
+
+    destination, destination_error = resolve_pioneer_destination(
+        outpost_id,
         item_id,
         quantity,
         properties
     )
 
+    if destination_error:
+        return destination_error
+
+    allocated = destination["allocated"]
+
+    result = preflight_transfer(
+        pioneer_id,
+        destination["equipment_id"],
+        item_id,
+        allocated,
+        properties
+    )
+
     result.update({
         "pioneer_id": pioneer_id,
-        "equipment_id": equipment_id,
+        "outpost_id": outpost_id,
+        "equipment_id": destination["equipment_id"],
         "item_id": item_id,
         "properties": properties,
-        "quantity": quantity,
+        "requested": quantity,
+        "allocated": allocated,
+        "unallocated": destination["unallocated"],
+        "slot_index": destination["slot_index"],
+        "destination_reason": destination["destination_reason"],
     })
 
     return result
 
 
 def execute_pioneer_delivery(
-    equipment_id,
+    outpost_id,
     item_id,
     quantity,
     pioneer_id=DEFAULT_PIONEER_ID,
     properties=None
 ):
 
-    result = execute_transfer(
+    request_error = validate_request(
         pioneer_id,
-        equipment_id,
+        outpost_id,
+        item_id,
+        quantity
+    )
+
+    if request_error:
+        return request_error
+
+    destination, destination_error = resolve_pioneer_destination(
+        outpost_id,
         item_id,
         quantity,
         properties
     )
 
+    if destination_error:
+        return destination_error
+
+    allocated = destination["allocated"]
+    equipment_id = destination["equipment_id"]
+
+    result = execute_transfer(
+        pioneer_id,
+        equipment_id,
+        item_id,
+        allocated,
+        properties
+    )
+
     result.update({
         "pioneer_id": pioneer_id,
+        "outpost_id": outpost_id,
         "equipment_id": equipment_id,
         "item_id": item_id,
         "properties": properties,
-        "quantity": quantity,
+        "requested": quantity,
+        "allocated": allocated,
+        "unallocated": destination["unallocated"],
+        "slot_index": destination["slot_index"],
+        "destination_reason": destination["destination_reason"],
+    })
+
+    if not result.get("success"):
+        return result
+
+    inspection, inspection_error = inspect_pioneer_destination(
+        outpost_id,
+        item_id,
+        properties
+    )
+
+    if inspection_error:
+
+        result.update({
+            "success": False,
+            "status": inspection_error["status"],
+            "message": inspection_error["message"],
+            "post_transfer_verification": False,
+            "review_required": True,
+            "inspection_error": inspection_error,
+        })
+
+        return result
+
+    result.update({
+        "post_transfer_verification": True,
+        "destination_inspection": inspection,
+        "review_required": False,
     })
 
     return result
