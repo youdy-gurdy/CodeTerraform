@@ -1,6 +1,6 @@
 # ==========================================
 # PRODUCTION
-# MACHINE ADAPTER v1.1
+# MACHINE ADAPTER v1.2
 #
 # DESIGN:
 # - Provide a unified interface for production machines.
@@ -98,6 +98,87 @@ class BaseMachineAdapter:
 
     def get_input_state(self):
         raise NotImplementedError
+
+    def recover_stale_inputs(self):
+
+        input_state = self.get_input_state()
+        input_items = input_state.get("items", {})
+
+        if not isinstance(input_items, dict):
+            return {
+                "status": "blocked",
+                "message": "Invalid input inventory state",
+            }
+
+        try:
+            recipe_inputs = self.machine.get_recipe_inputs()
+        except Exception:
+            recipe_inputs = None
+
+        can_resume = (
+            isinstance(recipe_inputs, dict)
+            and bool(recipe_inputs)
+        )
+
+        if can_resume:
+
+            has_requirement = False
+
+            for item_id, required in recipe_inputs.items():
+
+                if (
+                    isinstance(required, bool)
+                    or not isinstance(required, int)
+                    or required < 0
+                ):
+                    can_resume = False
+                    break
+
+                if required == 0:
+                    continue
+
+                has_requirement = True
+                available = input_items.get(item_id, 0)
+
+                if (
+                    isinstance(available, bool)
+                    or not isinstance(available, int)
+                    or available < required
+                ):
+                    can_resume = False
+                    break
+
+            if not has_requirement:
+                can_resume = False
+
+        if can_resume:
+            return {
+                "status": "retained",
+                "message": "Enough solid inputs remain for one craft",
+            }
+
+        try:
+            self.machine.input.flush()
+        except Exception as error:
+            return {
+                "status": "blocked",
+                "message": "Input flush failed: " + str(error),
+            }
+
+        verified_state = self.get_input_state()
+        verified_items = verified_state.get("items", {})
+        verified_count = verified_state.get("count")
+
+        if verified_count == 0 and verified_items == {}:
+            return {
+                "status": "cleared",
+                "message": "Solid input buffer cleared and verified",
+            }
+
+        return {
+            "status": "blocked",
+            "message": "Input buffer is not empty after flush",
+        }
 
     def load_inputs(self, recipe, batches):
         raise NotImplementedError

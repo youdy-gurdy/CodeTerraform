@@ -1,6 +1,6 @@
 # ==========================================
 # PRODUCTION
-# PRODUCTION CONTROLLER v1.0
+# PRODUCTION CONTROLLER v1.1
 #
 # DESIGN:
 # - Manage the common production lifecycle.
@@ -204,6 +204,52 @@ class ProductionController:
         print("OUTPUT ITEM:", output_item)
         print("INPUT:", input_count)
         print("OUTPUTS:", output_counts)
+
+    def recover_orphan_inputs(self):
+
+        if self.orphan_state is None:
+            return
+
+        if self.active_request is not None:
+            return
+
+        if self.machine.is_running():
+            return
+
+        if self.machine.get_progress() != 0:
+            return
+
+        if not self.all_buffers_empty():
+            return
+
+        input_state = self.get_input_state()
+
+        if (
+            input_state["count"] <= 0
+            and not input_state["items"]
+        ):
+            return
+
+        result = self.machine.recover_stale_inputs()
+        status = result.get("status")
+        message = result.get("message")
+
+        previous_status = self.orphan_state.get(
+            "input_recovery_status"
+        )
+
+        if status != previous_status:
+
+            if status == "retained":
+                print("ORPHAN INPUTS RETAINED:", message)
+
+            elif status == "cleared":
+                print("ORPHAN INPUTS CLEARED:", message)
+
+            else:
+                print("ORPHAN INPUT RECOVERY BLOCKED:", message)
+
+            self.orphan_state["input_recovery_status"] = status
 
     def check_orphan_completion(self):
 
@@ -764,7 +810,7 @@ class ProductionController:
 
     def startup(self):
 
-        print("=== PRODUCTION CONTROLLER v1.0 ===")
+        print("=== PRODUCTION CONTROLLER v1.1 ===")
         print("MACHINE:", self.machine_id)
         print("OUTPOST:", self.outpost_id)
         print("COMMAND CHANNEL:", self.command_channel)
@@ -811,6 +857,7 @@ class ProductionController:
 
                 if not self.machine.is_running():
 
+                    self.recover_orphan_inputs()
                     self.check_completion()
                     self.check_orphan_completion()
                     self.receive_commands()
