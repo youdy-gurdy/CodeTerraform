@@ -1,0 +1,326 @@
+# ==========================================
+# SUPPLY DOCK MANAGER
+# TRANSFER EXECUTION v1.0
+#
+# DESIGN:
+# - Assign orders and execute planned transfers.
+# - Receive and buffer asynchronous Signal Bus results.
+# - Reconcile transfer state after acknowledgement timeouts.
+# ==========================================
+
+from .inventory import get_inventory, get_source_count_by_id
+from .orders import find_order, get_order_id, get_value
+
+
+def send_message(comms, channel, payload):
+    result = comms.send(channel, payload)
+    status = get_value(result, "status")
+    print("MESSAGE SENT:", channel, status)
+
+    if status != "ok":
+        raise RuntimeError("Signal Bus message failed")
+
+    return True
+
+
+def collect_results(comms, result_channel, pending_results):
+    collected = 0
+
+    while True:
+        received = comms.receive(result_channel)
+        packet = get_value(received, "packet")
+
+        if packet is None:
+            break
+
+        value = get_value(packet, "value")
+        if not isinstance(value, dict):
+            print("INVALID RESULT:", value)
+            continue
+
+        pending_results.append(value)
+        collected += 1
+        print("RESULT BUFFERED:", value)
+
+    return collected
+
+
+def find_pending_result(pending_results, action, order_id):
+    for index, result in enumerate(pending_results):
+        if (
+            result.get("action") == action
+            and result.get("order_id") == order_id
+        ):
+            return pending_results.pop(index)
+
+    return None
+
+
+def wait_for_result(comms, result_channel, pending_results, action, order_id,
+                    result_timeout_cycles, poll_interval, sleep_fn):
+    print("=== WAITING FOR RESULT ===")
+    print("ACTION:", action)
+    print("ORDER:", order_id)
+
+    for cycle in range(result_timeout_cycles):
+        collect_results(comms, result_channel, pending_results)
+        result = find_pending_result(pending_results, action, order_id)
+
+        if result is not None:
+            print("MATCHED RESULT:", result)
+            return result
+
+        sleep_fn(poll_interval)
+
+    collect_results(comms, result_channel, pending_results)
+    result = find_pending_result(pending_results, action, order_id)
+
+    if result is not None:
+        print("LATE RESULT RECEIVED:", result)
+        return result
+
+    print("RESULT TIMEOUT:", action, order_id)
+    return None
+
+
+def get_order_shipped_quantity(order, item_id):
+    if order is None:
+        return None
+
+    shipped = get_value(order, "shipped", {}) or {}
+    quantity = shipped.get(item_id, 0)
+
+    if not isinstance(quantity, int):
+        return None
+
+    return quantity
+
+
+def get_current_dock_order_id(dock):
+    order = dock.current_order()
+    if order is None:
+        return None
+    return get_order_id(order)
+
+
+def assign_order(order, dock, comms, assign_channel, result_channel,
+                 pending_results, result_timeout_cycles, poll_interval,
+                 sleep_fn):
+    order_id = get_order_id(order)
+    print("=== ASSIGN ORDER ===")
+    print("ORDER:", order_id)
+
+    send_message(
+        comms,
+        assign_channel,
+        {"action": "assign_order", "order_id": order_id}
+    )
+
+    result = wait_for_result(
+        comms, result_channel, pending_results,
+        "assign_order", order_id,
+        result_timeout_cycles, poll_interval, sleep_fn
+    )
+
+    if result is None:
+        current_id = get_current_dock_order_id(dock)
+        enabled = dock.is_enabled()
+        print("ASSIGNMENT TIMEOUT RECONCILIATION")
+        print("DOCK ORDER:", current_id)
+        print("DOCK ENABLED:", enabled)
+
+        if current_id == order_id and enabled:
+            print("ASSIGNMENT VERIFIED WITHOUT ACK:", order_id)
+            return True
+
+        raise RuntimeError(
+            "Assignment acknowledgement timeout. "
+            "Dock state does not confirm assignment."
+        )
+
+    if result.get("status") != "assigned":
+        raise RuntimeError(
+            "Order assignment rejected: " + str(result.get("message"))
+        )
+
+    if get_current_dock_order_id(dock) != order_id:
+        raise RuntimeError("Dock order verification failed")
+
+    if not dock.is_enabled():
+        raise RuntimeError("Dock is not enabled after assignment")
+
+    print("ASSIGNMENT VERIFIED:", order_id)
+    return True
+
+
+def reconcile_transfer_timeout(order_id, source_id, item_id, requested,
+                               source_before, dock_before, shipped_before,
+                               dock, orders_api, comms, result_channel,
+                               pending_results, outpost_ids):
+    print("=== TRANSFER TIMEOUT RECONCILIATION ===")
+    print("ORDER:", order_id)
+    print("SOURCE:", source_id)
+    print("ITEM:", item_id)
+    print("REQUESTED:", requested)
+
+    collect_results(comms, result_channel, pending_results)
+    late_result = find_pending_result(pending_results, "deliver", order_id)
+
+    if late_result is not None:
+        print("LATE TRANSFER RESULT:", late_result)
+        if late_result.get("status") == "accepted":
+            return late_result
+        raise RuntimeError(
+            "Late transfer result indicates failure or rejection. "
+            "Inspect dock and inventory before continuing."
+        )
+
+    inventory_after = get_inventory(outpost_ids)
+    source_after = get_source_count_by_id(
+        inventory_after, source_id, item_id
+    )
+    dock_after = dock.count(item_id)
+    current_order = find_order(orders_api, order_id)
+    shipped_after = get_order_shipped_quantity(current_order, item_id)
+
+    source_delta = None
+    dock_delta = None
+    shipped_delta = None
+
+    if source_before is not None and source_after is not None:
+        source_delta = source_before - source_after
+    if isinstance(dock_before, int) and isinstance(dock_after, int):
+        dock_delta = dock_after - dock_before
+    if isinstance(shipped_before, int) and isinstance(shipped_after, int):
+        shipped_delta = shipped_after - shipped_before
+
+    print("SOURCE BEFORE:", source_before)
+    print("SOURCE AFTER:", source_after)
+    print("SOURCE DECREASE:", source_delta)
+    print("DOCK BEFORE:", dock_before)
+    print("DOCK AFTER:", dock_after)
+    print("DOCK INCREASE:", dock_delta)
+    print("SHIPPED BEFORE:", shipped_before)
+    print("SHIPPED AFTER:", shipped_after)
+    print("SHIPPED INCREASE:", shipped_delta)
+
+    movement_observed = (
+        (source_delta is not None and source_delta > 0)
+        or (dock_delta is not None and dock_delta > 0)
+        or (shipped_delta is not None and shipped_delta > 0)
+    )
+    print("MOVEMENT EVIDENCE:", movement_observed)
+
+    if movement_observed:
+        print(
+            "TRANSFER MAY HAVE EXECUTED. "
+            "AUTOMATIC RETRY BLOCKED."
+        )
+    else:
+        print(
+            "NO TRANSFER MOVEMENT CONFIRMED. "
+            "AUTOMATIC RETRY BLOCKED."
+        )
+
+    raise RuntimeError(
+        "Transfer acknowledgement timeout. "
+        "State reconciliation completed. "
+        "Automatic retry is disabled. "
+        "Inspect order, dock and source inventory before restarting."
+    )
+
+
+def execute_transfer(order_id, transfer, dock, orders_api, comms,
+                     transfer_channel, result_channel, pending_results,
+                     result_timeout_cycles, poll_interval, sleep_fn,
+                     outpost_ids):
+    source_id = transfer["source_id"]
+    item_id = transfer["item_id"]
+    quantity = transfer["quantity"]
+
+    print("=== TRANSFER REQUEST ===")
+    print("ORDER:", order_id)
+    print("SOURCE:", source_id)
+    print("ITEM:", item_id)
+    print("QUANTITY:", quantity)
+
+    inventory_before = get_inventory(outpost_ids)
+    source_before = get_source_count_by_id(
+        inventory_before, source_id, item_id
+    )
+
+    if source_before is None:
+        raise RuntimeError(
+            "Transfer source missing from inventory scan: " + str(source_id)
+        )
+    if source_before < quantity:
+        raise RuntimeError(
+            "Transfer source inventory changed before request"
+        )
+
+    dock_before = dock.count(item_id)
+    current_order = find_order(orders_api, order_id)
+    shipped_before = get_order_shipped_quantity(current_order, item_id)
+
+    if shipped_before is None:
+        raise RuntimeError(
+            "Cannot read shipped quantity before transfer"
+        )
+
+    print("TRANSFER BASELINE:")
+    print("SOURCE COUNT:", source_before)
+    print("DOCK COUNT:", dock_before)
+    print("SHIPPED COUNT:", shipped_before)
+
+    send_message(
+        comms,
+        transfer_channel,
+        {
+            "action": "deliver",
+            "order_id": order_id,
+            "source_id": source_id,
+            "item_id": item_id,
+            "quantity": quantity
+        }
+    )
+
+    result = wait_for_result(
+        comms, result_channel, pending_results,
+        "deliver", order_id,
+        result_timeout_cycles, poll_interval, sleep_fn
+    )
+
+    if result is None:
+        return reconcile_transfer_timeout(
+            order_id, source_id, item_id, quantity,
+            source_before, dock_before, shipped_before,
+            dock, orders_api, comms, result_channel,
+            pending_results, outpost_ids
+        )
+
+    print("TRANSFER RESULT:", result)
+    if result.get("status") != "accepted":
+        raise RuntimeError(
+            "Transfer rejected: " + str(result.get("message"))
+        )
+
+    return True
+
+
+def execute_transfer_plan(order_id, plan, dock, orders_api, comms,
+                          transfer_channel, result_channel, pending_results,
+                          result_timeout_cycles, poll_interval, sleep_fn,
+                          outpost_ids):
+    print("=== TRANSFER PLAN EXECUTION ===")
+    print("TRANSFER COUNT:", len(plan))
+
+    for transfer in plan:
+        execute_transfer(
+            order_id, transfer, dock, orders_api, comms,
+            transfer_channel, result_channel, pending_results,
+            result_timeout_cycles, poll_interval, sleep_fn,
+            outpost_ids
+        )
+
+    print("ALL TRANSFERS ACCEPTED")
+    return True
