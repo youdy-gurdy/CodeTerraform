@@ -422,7 +422,7 @@ def deliver_cargo(
         try:
 
             transfer = execute_pioneer_delivery(
-                equipment_id,
+                outpost_id,
                 item_id,
                 quantity,
                 pioneer_id=pioneer_id,
@@ -439,6 +439,7 @@ def deliver_cargo(
                 items=results,
                 failed_item=item_id,
                 failed_properties=properties,
+                outpost_id=outpost_id,
                 equipment_id=equipment_id,
                 retry_required=False
             )
@@ -447,6 +448,7 @@ def deliver_cargo(
             "item_id": item_id,
             "properties": properties,
             "quantity": quantity,
+            "outpost_id": outpost_id,
             "equipment_id": equipment_id,
             "transfer": transfer,
         })
@@ -461,6 +463,7 @@ def deliver_cargo(
                 items=results,
                 failed_item=item_id,
                 failed_properties=properties,
+                outpost_id=outpost_id,
                 equipment_id=equipment_id,
                 retry_required=False
             )
