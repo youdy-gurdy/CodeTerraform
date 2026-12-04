@@ -1,11 +1,11 @@
 # ==========================================
 # SUPPLY DOCK MANAGER
-# MANAGER CONTROLLER v1.2
+# MANAGER CONTROLLER v1.3
 #
 # DESIGN:
 # - Discover the configured outpost and its Supply Dock.
 # - Coordinate order selection, transfer and completion.
-# - Defer orders when concurrent inventory changes cause stock shortages.
+# - Cancel empty orders when stock is insufficient and try another order.
 # - Recover an existing dock order after restart.
 # ==========================================
 
@@ -130,11 +130,22 @@ def build_current_transfer_plan(
     )
 
     if plan is None:
-        print("TRANSFER PLAN DEFERRED: INSUFFICIENT STOCK")
+        print("TRANSFER PLAN UNAVAILABLE: INSUFFICIENT STOCK")
         return None
 
     print("REFRESHED TRANSFER PLAN:", plan)
     return plan
+
+
+def cancel_order_if_empty(order_id, dock):
+    if dock.total() > 0:
+        print("ORDER CANNOT BE CANCELLED: DOCK HAS CARGO")
+        return False
+
+    return completion.cancel_empty_order(
+        order_id,
+        dock
+    )
 
 
 def process_order(
@@ -175,7 +186,12 @@ def process_order(
     )
 
     if plan is None:
-        print("ORDER DEFERRED: WAITING FOR INVENTORY")
+        print("ORDER DEFERRED: INSUFFICIENT STOCK")
+
+        if cancel_order_if_empty(order_id, dock):
+            print("ORDER CANCELLED: TRYING NEXT ORDER")
+            return "cancelled"
+
         return False
 
     accepted = transfer.execute_transfer_plan(
@@ -194,7 +210,13 @@ def process_order(
     )
 
     if not accepted:
-        print("ORDER DEFERRED: WAITING FOR INVENTORY")
+        print("TRANSFER PLAN DEFERRED: SOURCE STOCK CHANGED")
+
+        if cancel_order_if_empty(order_id, dock):
+            print("ORDER CANCELLED: TRYING NEXT ORDER")
+            return "cancelled"
+
+        print("ORDER RETAINED: DOCK ALREADY CONTAINS CARGO")
         return False
 
     return completion.wait_for_completion(
@@ -270,7 +292,7 @@ def recover_existing_order(orders_api, dock, settings):
     )
 
     if plan is None:
-        print("EXISTING ORDER DEFERRED: INSUFFICIENT STOCK")
+        print("EXISTING ORDER HAS INSUFFICIENT STOCK")
         return order, None
 
     print("RECOVERED TRANSFER PLAN:", plan)
@@ -309,7 +331,7 @@ def run(get_component_fn, sleep_fn, settings):
     print("RESULT BUFFER: ENABLED")
     print("TRANSFER RESULT MATCHING: EXACT")
     print("TIMEOUT RECONCILIATION: ENABLED")
-    print("STOCK SHORTAGE RETRY: ENABLED")
+    print("INSUFFICIENT STOCK: CANCEL AND TRY NEXT ORDER")
     print("AUTOMATIC RETRY AFTER AMBIGUOUS TRANSFER: DISABLED")
 
     cycle = 0
@@ -332,11 +354,18 @@ def run(get_component_fn, sleep_fn, settings):
                 order, plan = recovered
 
                 if plan is None:
-                    print("ORDER WAITING FOR STOCK")
+                    if cancel_order_if_empty(
+                        orders.get_order_id(order),
+                        dock
+                    ):
+                        print("CANCELLED EMPTY ORDER: TRYING NEXT ORDER")
+                        continue
+
+                    print("ORDER WAITING: DOCK HAS CARGO")
                     sleep_fn(settings["POLL_INTERVAL"])
                     continue
 
-                completed = process_order(
+                result = process_order(
                     order,
                     plan,
                     orders_api,
@@ -347,8 +376,11 @@ def run(get_component_fn, sleep_fn, settings):
                     sleep_fn
                 )
 
-                if completed:
+                if result is True:
                     print("RECOVERED ORDER CYCLE COMPLETE")
+                elif result == "cancelled":
+                    print("RECOVERED ORDER CANCELLED: TRYING NEXT ORDER")
+                    continue
                 else:
                     print("RECOVERED ORDER DEFERRED")
                     sleep_fn(settings["POLL_INTERVAL"])
@@ -390,7 +422,7 @@ def run(get_component_fn, sleep_fn, settings):
                 sleep_fn(settings["POLL_INTERVAL"])
                 continue
 
-            completed = process_order(
+            result = process_order(
                 order,
                 plan,
                 orders_api,
@@ -401,8 +433,11 @@ def run(get_component_fn, sleep_fn, settings):
                 sleep_fn
             )
 
-            if completed:
+            if result is True:
                 print("ORDER CYCLE COMPLETE")
+            elif result == "cancelled":
+                print("ORDER CANCELLED: TRYING NEXT ORDER")
+                continue
             else:
                 print("ORDER DEFERRED")
                 sleep_fn(settings["POLL_INTERVAL"])

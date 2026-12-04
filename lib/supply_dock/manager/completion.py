@@ -1,14 +1,53 @@
 # ==========================================
 # SUPPLY DOCK MANAGER
-# ORDER COMPLETION v1.0
+# ORDER COMPLETION v1.1
 #
 # DESIGN:
 # - Monitor order completion and dock state.
-# - Clear completed orders after verifying dock state.
+# - Cancel empty orders when required stock is unavailable.
+# - Never clear an order while cargo remains in the dock.
 # ==========================================
 
 from .orders import get_order_status
 from .transfer import get_current_dock_order_id
+
+
+def cancel_empty_order(order_id, dock):
+    current_id = get_current_dock_order_id(dock)
+
+    if current_id is None:
+        print("DOCK ORDER ALREADY CLEARED")
+        return True
+
+    if current_id != order_id:
+        raise RuntimeError("Cannot cancel unexpected dock order")
+
+    if dock.total() != 0:
+        print("ORDER CANCELLATION BLOCKED: DOCK HAS CARGO")
+        return False
+
+    if dock.is_enabled():
+        result = dock.set_enabled(False)
+
+        if getattr(result, "status", None) != "ok":
+            raise RuntimeError("Failed to disable Supply Dock")
+
+    if dock.is_enabled():
+        raise RuntimeError("Supply Dock is still enabled")
+
+    print("=== CANCEL EMPTY ORDER ===")
+    print("ORDER:", order_id)
+
+    result = dock.clear_order()
+
+    if getattr(result, "status", None) != "ok":
+        raise RuntimeError("Supply Dock order cancellation failed")
+
+    if dock.current_order() is not None:
+        raise RuntimeError("Supply Dock order cancellation verification failed")
+
+    print("ORDER CANCELLED:", order_id)
+    return True
 
 
 def clear_completed_order(order_id, dock):
@@ -26,8 +65,11 @@ def clear_completed_order(order_id, dock):
 
     print("=== CLEAR COMPLETED ORDER ===")
     print("ORDER:", order_id)
+
     result = dock.clear_order()
-    print("CLEAR ORDER RESULT:", result)
+
+    if getattr(result, "status", None) != "ok":
+        raise RuntimeError("Supply Dock order clear failed")
 
     if dock.current_order() is not None:
         raise RuntimeError("Dock order clear verification failed")
