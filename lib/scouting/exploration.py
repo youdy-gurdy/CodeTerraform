@@ -1,5 +1,5 @@
 # ==========================================
-# SCOUT EXPLORATION v1.0
+# SCOUT EXPLORATION v1.1
 # Multi-POI exploration orchestration
 # ==========================================
 
@@ -20,6 +20,9 @@ from .reporting import (
     report_target_status,
     report_sortie_progress
 )
+
+
+SCAN_MARGIN = 10
 
 
 def find_nearest_poi(nocturna, pioneer, attempted):
@@ -96,8 +99,14 @@ def run(
             histories
         )
 
-    # Persist migration and initialize the current tier.
     save_state()
+
+    sonar_range = sonar.range()
+
+    approach_distance = max(
+        0,
+        sonar_range - SCAN_MARGIN
+    )
 
     print("=== SCOUT AUTO EXPLORATION V1.0 ===")
     print("Return base:", base_x, base_y)
@@ -106,7 +115,8 @@ def run(
     print("Loaded deferred contacts:", len(deferred_contacts))
 
     print("=== SONAR CONFIGURATION ===")
-    print("Sonar range:", sonar.range(), "m")
+    print("Sonar range:", sonar_range, "m")
+    print("Approach distance:", approach_distance, "m")
     print("Hardness limit:", sonar.hardness_limit())
     print("Survey tier:", sonar.tier())
     print("==============================")
@@ -169,18 +179,25 @@ def run(
         target_x = nearest.x
         target_y = nearest.y
 
+        travel_distance = max(
+            0,
+            distance_to_target - approach_distance
+        )
+
         distance_home = pioneer.nav.get_distance_to(
             base_x,
             base_y
         )
 
         required = (
-            distance_to_target + distance_home
+            travel_distance + distance_home
         ) * energy_per_meter + reserve
 
         print("==============================")
         print("Next POI:", target_x, target_y)
         print("Distance to target:", distance_to_target)
+        print("Travel distance:", travel_distance)
+        print("Approach distance:", approach_distance)
         print("Distance to home:", distance_home)
         print("Battery:", pioneer.battery.wh())
         print("Estimated required energy:", required)
@@ -215,21 +232,29 @@ def run(
 
             return False
 
-        travel_to(
-            pioneer,
-            target_x,
-            target_y,
-            throttle=throttle,
-            poll_interval=poll_interval,
-            abort_check=check_return_reserve
-        )
+        if distance_to_target > approach_distance:
+
+            travel_to(
+                pioneer,
+                target_x,
+                target_y,
+                throttle=throttle,
+                poll_interval=poll_interval,
+                arrival_distance=approach_distance,
+                abort_check=check_return_reserve
+            )
+
+        else:
+
+            print("Already within sonar range")
+            pioneer.nav.brake()
 
         if emergency:
 
             return_and_charge()
             continue
 
-        print("Arrived:", target_x, target_y)
+        print("Reached scanning position")
         print("Remaining battery:", pioneer.battery.wh())
 
         scan_data = scan_and_survey(
