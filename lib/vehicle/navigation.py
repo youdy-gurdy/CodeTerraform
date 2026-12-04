@@ -1,5 +1,5 @@
 # ==========================================
-# VEHICLE NAVIGATION v1.0
+# VEHICLE NAVIGATION v1.1
 # Vehicle navigation and base return
 # ==========================================
 
@@ -8,31 +8,56 @@ ARRIVAL_DISTANCE = 2
 POLL_INTERVAL = 5
 
 
-def travel_to(pioneer, target_x, target_y):
+def travel_to(
+    pioneer,
+    target_x,
+    target_y,
+    throttle=THROTTLE,
+    poll_interval=POLL_INTERVAL,
+    arrival_distance=ARRIVAL_DISTANCE,
+    abort_check=None
+):
 
     print("Traveling to target")
 
     start_wh = pioneer.battery.wh()
+    aborted = False
 
     pioneer.nav.set_target(target_x, target_y)
-    pioneer.nav.set_throttle(THROTTLE)
+    pioneer.nav.set_throttle(throttle)
 
-    while pioneer.nav.get_distance_to(target_x, target_y) > ARRIVAL_DISTANCE:
+    while pioneer.nav.get_distance_to(target_x, target_y) > arrival_distance:
+
+        if abort_check is not None and abort_check():
+            print("Travel interrupted")
+            aborted = True
+            break
 
         print("Traveling:", pioneer.battery.wh(), "Wh")
-        sleep(POLL_INTERVAL)
+        sleep(poll_interval)
 
     pioneer.nav.brake()
 
     end_wh = pioneer.battery.wh()
 
-    print("Target reached")
+    if aborted:
+        print("Travel stopped before reaching target")
+    else:
+        print("Target reached")
+
     print("Travel consumption:", round(start_wh - end_wh, 2), "Wh")
 
     return start_wh, end_wh
 
 
-def return_to_base(pioneer, base_x, base_y):
+def return_to_base(
+    pioneer,
+    base_x,
+    base_y,
+    throttle=THROTTLE,
+    poll_interval=POLL_INTERVAL,
+    arrival_distance=ARRIVAL_DISTANCE
+):
 
     start_wh = pioneer.battery.wh()
 
@@ -40,12 +65,12 @@ def return_to_base(pioneer, base_x, base_y):
     print("Return battery:", round(start_wh, 2), "Wh")
 
     pioneer.nav.set_target(base_x, base_y)
-    pioneer.nav.set_throttle(THROTTLE)
+    pioneer.nav.set_throttle(throttle)
 
-    while pioneer.nav.get_distance_to(base_x, base_y) > ARRIVAL_DISTANCE:
+    while pioneer.nav.get_distance_to(base_x, base_y) > arrival_distance:
 
         print("Returning:", pioneer.battery.wh(), "Wh")
-        sleep(POLL_INTERVAL)
+        sleep(poll_interval)
 
     pioneer.nav.brake()
 
