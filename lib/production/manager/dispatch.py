@@ -1,6 +1,6 @@
 # ==========================================
 # PRODUCTION
-# DISPATCH v1.2
+# DISPATCH v1.3
 #
 # DESIGN:
 # - Select production tasks and dispatch validated requests.
@@ -172,9 +172,8 @@ def calculate_batches(
 
     if storage is None:
 
-        # No storage target is available yet.
-        # Material and machine capacity determine the batch count.
-        batches_needed = None
+        # Bootstrap production is limited to one batch.
+        batches_needed = 1
 
     else:
 
@@ -210,7 +209,7 @@ def calculate_batches(
             batches_by_storage
         )
 
-    if batches_needed is not None and batches_needed <= 0:
+    if batches_needed <= 0:
         return 0
 
     available_machine_space = get_machine_input_capacity(
@@ -248,20 +247,11 @@ def calculate_batches(
     if batches_by_material is None:
         return 0
 
-    if batches_needed is None:
-
-        batches = min(
-            batches_by_machine,
-            batches_by_material
-        )
-
-    else:
-
-        batches = min(
-            batches_needed,
-            batches_by_machine,
-            batches_by_material
-        )
+    batches = min(
+        batches_needed,
+        batches_by_machine,
+        batches_by_material
+    )
 
     return max(0, int(batches))
 
@@ -336,6 +326,9 @@ def select_task(
         )
 
         if storage is None:
+
+            if item_id in bootstrap_dispatched:
+                continue
 
             fill = -1.0
 
@@ -758,6 +751,9 @@ def dispatch_task(
 
     active_requests[machine_id] = request
 
+    if task.get("bootstrap", False):
+        bootstrap_dispatched.add(item_id)
+
     clear_destination_cooldown(
         item_id,
         destination_retry_after
@@ -771,6 +767,7 @@ def dispatch_task(
         "TYPE =", task["machine"]["type"],
         "BATCHES =", batch_count,
         "OUTPUT =", quantity,
+        "BOOTSTRAP =", task.get("bootstrap", False),
         "MANUAL ORDER =", task.get("order_id"),
         "DESTINATION PREFLIGHT =", destination["equipment_id"]
     )

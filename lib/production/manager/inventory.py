@@ -1,6 +1,6 @@
 # ==========================================
 # PRODUCTION
-# INVENTORY v1.1
+# INVENTORY v1.2
 #
 # DESIGN:
 # - Query inventory for the assigned outpost.
@@ -111,9 +111,6 @@ def get_item_storage(item_id, equipment):
             if stack.get("item_id") != item_id:
                 continue
 
-            if stack.get("properties") is not None:
-                continue
-
             found_item = True
 
             total_count += stack.get("count", 0)
@@ -188,7 +185,12 @@ def update_targets(
         )
 
         if storage is None:
-            target_items.add(item_id)
+
+            if item_id in bootstrap_dispatched:
+                target_items.discard(item_id)
+            else:
+                target_items.add(item_id)
+
             continue
 
         if item_id in bootstrap_dispatched:
