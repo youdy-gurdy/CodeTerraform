@@ -1048,11 +1048,7 @@ class InventoryDestinationAdapter:
                 "properties": properties,
             }
 
-        if not equipment.has_space(
-            item_id,
-            quantity,
-            properties
-        ):
+        if not equipment.has_space(item_id):
 
             return False, "destination_insufficient_space", {
                 "destination_count": destination_count,
