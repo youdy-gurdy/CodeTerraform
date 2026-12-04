@@ -1,0 +1,71 @@
+# ==========================================
+# CONSTRUCTION NAVIGATION v1.0
+# Pioneer movement and stopping
+# ==========================================
+
+from vehicle.navigation import (
+    travel_to,
+    return_to_base as vehicle_return_to_base,
+)
+
+
+ARRIVAL_DISTANCE = 2
+
+
+def travel_to_location(pioneer, target_x, target_y):
+
+    travel_to(
+        pioneer,
+        target_x,
+        target_y
+    )
+
+    distance = pioneer.nav.get_distance_to(
+        target_x,
+        target_y
+    )
+
+    if distance > ARRIVAL_DISTANCE:
+
+        print(
+            "Navigation failed:",
+            round(distance, 2)
+        )
+
+        return False
+
+    pioneer.nav.brake()
+
+    return True
+
+
+def return_to_base(pioneer, base_x, base_y):
+
+    vehicle_return_to_base(
+        pioneer,
+        base_x,
+        base_y
+    )
+
+    distance = pioneer.nav.get_distance_to(
+        base_x,
+        base_y
+    )
+
+    pioneer.nav.brake()
+
+    if distance > ARRIVAL_DISTANCE:
+
+        print(
+            "Base arrival failed:",
+            round(distance, 2)
+        )
+
+        return False
+
+    return True
+
+
+def stop(pioneer):
+
+    pioneer.nav.brake()

@@ -1,0 +1,315 @@
+# ==========================================
+# CONSTRUCTION CONTROLLER v1.0
+# Pioneer construction with route, material and battery management
+# ==========================================
+
+from .planner import (
+    build_order,
+    find_job,
+    collect_pending_jobs,
+    optimize_route,
+)
+
+from .materials import (
+    plan_batch,
+    load_batch,
+    get_cargo_item_count,
+)
+
+from .navigation import stop
+
+from .power import (
+    recover_battery,
+    travel_with_reserve,
+)
+
+
+def inspect_job_state(blueprint, blueprint_id):
+
+    state, job = find_job(
+        blueprint,
+        blueprint_id
+    )
+
+    print(
+        "Blueprint state:",
+        blueprint_id,
+        state
+    )
+
+    if job is not None:
+
+        print(
+            "Progress:",
+            job.progress,
+            "| Material:",
+            job.required_item,
+            "| Required:",
+            job.required_count
+        )
+
+    return state
+
+
+def run(
+    pioneer,
+    outpost_id,
+    reference_x=0,
+    reference_y=0
+):
+
+    print("=== CONSTRUCTION CONTROLLER V1.0 ===")
+    print("Pioneer:", pioneer.id)
+    print("Outpost:", outpost_id)
+    print("Reference:", reference_x, reference_y)
+
+    outpost = get_component(outpost_id)
+
+    if outpost is None:
+
+        print("Construction aborted: outpost unavailable")
+        return False
+
+    blueprint = get_component("construction_blueprint")
+
+    if blueprint is None:
+
+        print("Construction aborted: blueprint unavailable")
+        return False
+
+    if pioneer.constructor is None:
+
+        print("Construction aborted: constructor unavailable")
+        return False
+
+    base_coords = outpost.coords()
+
+    base_x = base_coords[0]
+    base_y = base_coords[1]
+
+    print("Base coordinates:", base_x, base_y)
+
+    jobs = collect_pending_jobs(
+        blueprint,
+        build_order()
+    )
+
+    if not jobs:
+
+        print("No pending construction jobs")
+        return True
+
+    print("Pending construction jobs:", len(jobs))
+
+    route = optimize_route(
+        jobs,
+        reference_x,
+        reference_y
+    )
+
+    if not recover_battery(
+        pioneer,
+        outpost_id,
+        base_x,
+        base_y
+    ):
+
+        print("Construction aborted: initial battery recovery failed")
+        return False
+
+    executed_count = 0
+    skipped_count = 0
+    batch_count = 0
+
+    while route:
+
+        batch_count += 1
+
+        print("================================")
+        print("Preparing material batch:", batch_count)
+
+        batch_plan = plan_batch(
+            pioneer,
+            outpost_id,
+            route
+        )
+
+        if not batch_plan.get("success"):
+
+            print(
+                "Construction stopped:",
+                batch_plan.get("message")
+            )
+
+            return False
+
+        batch_jobs = batch_plan["jobs"]
+
+        print("Batch jobs:", len(batch_jobs))
+        print("Cargo count:", batch_plan["cargo_count"])
+        print("Cargo capacity:", batch_plan["cargo_capacity"])
+        print("Planned loading:", batch_plan["planned_load"])
+
+        def travel_to_source(source_x, source_y):
+
+            return travel_with_reserve(
+                pioneer,
+                source_x,
+                source_y,
+                base_x,
+                base_y,
+                outpost_id
+            )
+
+        if not load_batch(
+            pioneer,
+            batch_plan,
+            travel_to_source
+        ):
+
+            print("Construction stopped: material loading failed")
+            return False
+
+        processed_ids = []
+
+        for planned_job in batch_jobs:
+
+            blueprint_id = planned_job["id"]
+
+            print("================================")
+            print("Processing:", blueprint_id)
+
+            state, job = find_job(
+                blueprint,
+                blueprint_id
+            )
+
+            if state == "active":
+
+                print("Already active; skipping")
+                skipped_count += 1
+                processed_ids.append(blueprint_id)
+                continue
+
+            if state == "paused":
+
+                print("Paused job; skipping")
+                skipped_count += 1
+                processed_ids.append(blueprint_id)
+                continue
+
+            if state is None:
+
+                print("Blueprint not found; skipping")
+                skipped_count += 1
+                processed_ids.append(blueprint_id)
+                continue
+
+            target_x = job.position.x
+            target_y = job.position.y
+
+            item_id = job.required_item
+            required_count = job.required_count
+
+            print("Target:", target_x, target_y)
+            print("Material:", item_id)
+            print("Required count:", required_count)
+
+            if item_id and required_count > 0:
+
+                cargo_count = get_cargo_item_count(
+                    pioneer,
+                    item_id
+                )
+
+                if cargo_count is None:
+
+                    print("Construction stopped: Cargo inspection failed")
+                    return False
+
+                if cargo_count < required_count:
+
+                    print(
+                        "Construction stopped: material unavailable",
+                        item_id,
+                        "Required:",
+                        required_count,
+                        "Cargo:",
+                        cargo_count
+                    )
+
+                    return False
+
+            if not travel_with_reserve(
+                pioneer,
+                target_x,
+                target_y,
+                base_x,
+                base_y,
+                outpost_id
+            ):
+
+                print("Construction stopped: navigation or battery failure")
+                return False
+
+            distance = pioneer.nav.get_distance_to(
+                target_x,
+                target_y
+            )
+
+            if distance > 2:
+
+                print("Construction stopped: target not reached")
+                return False
+
+            stop(pioneer)
+
+            print("Executing construction:", blueprint_id)
+
+            start_wh = pioneer.battery.wh()
+
+            result = pioneer.constructor.execute(
+                blueprint_id
+            )
+
+            end_wh = pioneer.battery.wh()
+
+            print(
+                "Construction result:",
+                result.status,
+                result.message
+            )
+
+            print(
+                "Construction energy:",
+                round(start_wh - end_wh, 3),
+                "Wh"
+            )
+
+            if result.status != "ok":
+
+                print("Construction stopped: execution failed")
+                return False
+
+            executed_count += 1
+            processed_ids.append(blueprint_id)
+
+            inspect_job_state(
+                blueprint,
+                blueprint_id
+            )
+
+        processed_set = set(processed_ids)
+
+        route = [
+            job
+            for job in route
+            if job["id"] not in processed_set
+        ]
+
+    print("=== CONSTRUCTION RUN COMPLETED ===")
+    print("Executed:", executed_count)
+    print("Skipped:", skipped_count)
+    print("Batches:", batch_count)
+
+    return True
