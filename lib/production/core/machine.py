@@ -1,6 +1,6 @@
 # ==========================================
 # PRODUCTION
-# MACHINE ADAPTER v1.3
+# MACHINE ADAPTER v1.4
 #
 # DESIGN:
 # - Provide a unified interface for production machines.
@@ -402,6 +402,48 @@ class FabricatorAdapter(BaseMachineAdapter):
 
         return True, "Water connected: " + target_id
 
+    def ensure_steam_connection(self, recipe):
+
+        fluid_inputs = getattr(
+            recipe,
+            "fluid_inputs",
+            {}
+        ) or {}
+
+        if fluid_inputs.get("steam_in", 0) <= 0:
+            return True, "Steam supply not required"
+
+        outpost = self.machine.outpost
+        steam_tank_ids = []
+
+        for ref in outpost.buildings("gas_tank"):
+            tank = get_component(ref.id)
+
+            if tank.fluid() == "steam":
+                steam_tank_ids.append(ref.id)
+
+        connected_id = self.machine.steam_in.connected_id()
+
+        if connected_id in steam_tank_ids:
+            return True, "Steam source already connected"
+
+        if not steam_tank_ids:
+            return False, "No steam tank found in outpost"
+
+        target_id = steam_tank_ids[0]
+
+        result = self.machine.steam_in.connect(target_id)
+
+        if getattr(result, "status", None) != "ok":
+            return False, "Steam connection failed: " + str(
+                getattr(result, "message", result)
+            )
+
+        if self.machine.steam_in.connected_id() != target_id:
+            return False, "Steam connection verification failed"
+
+        return True, "Steam connected: " + target_id
+
     def get_input_state(self):
 
         items = self.machine.get_stockpile() or {}
@@ -415,6 +457,11 @@ class FabricatorAdapter(BaseMachineAdapter):
     def load_inputs(self, recipe, batches):
 
         success, message = self.ensure_water_connection(recipe)
+
+        if not success:
+            return False, message
+
+        success, message = self.ensure_steam_connection(recipe)
 
         if not success:
             return False, message
