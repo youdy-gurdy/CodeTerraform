@@ -1,13 +1,14 @@
 # ==========================================
 # PRODUCTION
-# INVENTORY v1.0
+# INVENTORY v1.1
 #
 # DESIGN:
-# - Query outpost inventory and manage production targets.
+# - Query inventory for the assigned outpost.
+# - Manage production targets from local inventory.
 # ==========================================
 
 from storage.core.query import (
-    get_inventory_snapshot,
+    get_outpost_inventory_snapshot,
     get_outpost_inventory,
 )
 
@@ -15,7 +16,9 @@ from storage.core.query import (
 def get_inventory(outpost_id):
 
     try:
-        snapshot = get_inventory_snapshot()
+        snapshot = get_outpost_inventory_snapshot(
+            outpost_id
+        )
 
     except Exception as error:
         print(
@@ -191,13 +194,12 @@ def update_targets(
         if item_id in bootstrap_dispatched:
             bootstrap_dispatched.discard(item_id)
 
-        fill = get_fill(
-            item_id,
-            equipment
-        )
+        capacity = storage.get("capacity", 0)
 
-        if fill is None:
+        if capacity <= 0:
             continue
+
+        fill = storage.get("count", 0) / capacity
 
         if fill < start_threshold:
             target_items.add(item_id)

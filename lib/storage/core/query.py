@@ -1,6 +1,6 @@
 # ==========================================
 # STORAGE MANAGER
-# INVENTORY QUERY API v1.0
+# INVENTORY QUERY API v1.1
 #
 # DESIGN:
 # - Provide read-only queries for global and outpost inventory.
@@ -35,9 +35,7 @@ def _get_nocturna_totals(data):
     )
 
 
-def get_inventory_snapshot():
-
-    data = _scan()
+def _build_snapshot(data):
 
     return {
         "success": data.get("success", False),
@@ -65,6 +63,20 @@ def get_inventory_snapshot():
         ),
         "errors": data.get("scan_errors") or []
     }
+
+
+def get_inventory_snapshot():
+
+    data = _scan()
+
+    return _build_snapshot(data)
+
+
+def get_outpost_inventory_snapshot(outpost_id):
+
+    data = scan_inventory([outpost_id])
+
+    return _build_snapshot(data)
 
 
 def get_global_inventory():
@@ -157,6 +169,7 @@ def get_equipment_count(
     total = 0
 
     for stack in equipment.get("stacks", []):
+
         stack_item = stack.get(
             "item_id",
             stack.get("id")

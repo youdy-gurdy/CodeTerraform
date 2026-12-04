@@ -1,17 +1,19 @@
 # ==========================================
 # STORAGE MANAGER
-# INVENTORY SCANNER v1.1
+# INVENTORY SCANNER v1.2
 #
 # DESIGN:
-# - Discover outposts and scan their storage equipment.
 # - Aggregate physical and global inventory data.
+# - Include Nocturna inventory only when home is scanned.
 # - Preserve item variants by exact properties.
-# - Keep existing item-level totals backward compatible.
 # - Keep inventory operations read-only.
 # ==========================================
 
 from .equipment import build_equipment_master
 from .scanners import scan_equipment, scan_global_inventory
+
+
+HOME_OUTPOST_ID = "outpost_home"
 
 
 def add_material_totals(target, stacks):
@@ -96,7 +98,6 @@ def discover_outposts():
     home_ref = network.home()
 
     outposts = {}
-    home_id = home_ref.id
 
     for ref in refs:
 
@@ -105,14 +106,14 @@ def discover_outposts():
             "name": ref.name,
         }
 
-    if home_id not in outposts:
+    if HOME_OUTPOST_ID not in outposts:
 
-        outposts[home_id] = {
-            "id": home_id,
+        outposts[HOME_OUTPOST_ID] = {
+            "id": HOME_OUTPOST_ID,
             "name": home_ref.name,
         }
 
-    return outposts, home_id
+    return outposts, HOME_OUTPOST_ID
 
 
 def scan_inventory(outpost_ids=None):
@@ -180,9 +181,6 @@ def scan_inventory(outpost_ids=None):
             for outpost_id in selected_ids
             if outpost_id in discovered_outposts
         ]
-
-    if home_id not in selected_ids:
-        selected_ids.append(home_id)
 
     outpost_totals = {}
 
@@ -280,35 +278,40 @@ def scan_inventory(outpost_ids=None):
     global_inventory = None
     inventory_totals = create_totals()
 
-    try:
+    if home_id in selected_ids:
 
-        global_inventory = scan_global_inventory()
+        try:
 
-        scanned_equipment.append(global_inventory)
+            global_inventory = scan_global_inventory()
 
-        inventory_totals["count"] = global_inventory["count"]
-        inventory_totals["capacity"] = global_inventory["capacity"]
-        inventory_totals["space"] = global_inventory["space"]
+            scanned_equipment.append(global_inventory)
 
-        add_material_totals(
-            inventory_totals["material_totals"],
-            global_inventory["stacks"]
-        )
+            inventory_totals["count"] = global_inventory["count"]
+            inventory_totals["capacity"] = global_inventory["capacity"]
+            inventory_totals["space"] = global_inventory["space"]
 
-        add_variant_totals(
-            inventory_totals["variant_totals"],
-            global_inventory["stacks"]
-        )
+            add_material_totals(
+                inventory_totals["material_totals"],
+                global_inventory["stacks"]
+            )
 
-    except Exception as error:
+            add_variant_totals(
+                inventory_totals["variant_totals"],
+                global_inventory["stacks"]
+            )
 
-        scan_errors.append({
-            "equipment_id": "inventory",
-            "equipment_name": "Nocturna Inventory",
-            "error": str(error),
-        })
+        except Exception as error:
 
-    if global_inventory is not None:
+            scan_errors.append({
+                "equipment_id": "inventory",
+                "equipment_name": "Nocturna Inventory",
+                "error": str(error),
+            })
+
+    if (
+        global_inventory is not None
+        and home_id in outpost_totals
+    ):
 
         home = outpost_totals[home_id]
 
