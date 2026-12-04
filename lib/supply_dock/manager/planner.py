@@ -1,16 +1,17 @@
 # ==========================================
 # SUPPLY DOCK MANAGER
-# TRANSFER PLANNER v1.0
+# TRANSFER PLANNER v1.1
 #
 # DESIGN:
 # - Calculate required quantities after shipped and dock cargo.
-# - Allocate available stock across registered transfer sources.
+# - Allocate exact item variants across registered transfer sources.
 # - Reject plans when required stock is insufficient.
 # ==========================================
 
 from .inventory import (
     get_available_transfer_sources,
-    get_source_item_count
+    get_source_item_count,
+    get_source_item_properties
 )
 
 
@@ -42,24 +43,38 @@ def build_transfer_plan(order, inventory, dock):
         if remaining <= 0:
             continue
 
-        for entry in sources:
+        variants = get_source_item_properties(
+            sources,
+            item_id
+        )
+
+        for properties in variants:
             if remaining <= 0:
                 break
 
-            available = get_source_item_count(entry, item_id)
+            for entry in sources:
+                if remaining <= 0:
+                    break
 
-            if available <= 0:
-                continue
+                available = get_source_item_count(
+                    entry,
+                    item_id,
+                    properties
+                )
 
-            quantity = min(remaining, available)
+                if available <= 0:
+                    continue
 
-            plan.append({
-                "source_id": entry["id"],
-                "item_id": item_id,
-                "quantity": quantity
-            })
+                quantity = min(remaining, available)
 
-            remaining -= quantity
+                plan.append({
+                    "source_id": entry["id"],
+                    "item_id": item_id,
+                    "properties": properties,
+                    "quantity": quantity
+                })
+
+                remaining -= quantity
 
         if remaining > 0:
             print("INSUFFICIENT STOCK:", item_id)

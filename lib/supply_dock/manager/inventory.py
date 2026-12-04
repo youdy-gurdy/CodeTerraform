@@ -1,11 +1,11 @@
 # ==========================================
 # SUPPLY DOCK MANAGER
-# INVENTORY ACCESS v1.0
+# INVENTORY ACCESS v1.1
 #
 # DESIGN:
 # - Scan inventory for the configured outpost.
 # - Discover eligible transfer sources through Storage Manager.
-# - Provide source-level item counts for transfer planning.
+# - Provide exact variant-level source counts.
 # ==========================================
 
 from storage.core.inventory import scan_inventory
@@ -48,27 +48,52 @@ def get_available_transfer_sources(inventory):
     return sources
 
 
-def get_source_item_count(entry, item_id):
+def get_source_item_count(entry, item_id, properties=None):
     total = 0
 
     for stack in entry.get("stacks", []):
         if stack.get("item_id") != item_id:
             continue
 
-        if stack.get("properties") is not None:
+        if stack.get("properties") != properties:
             continue
 
         count = stack.get("count", 0)
 
-        if isinstance(count, int) and count > 0:
+        if isinstance(count, int) and not isinstance(count, bool) and count > 0:
             total += count
 
     return total
 
 
-def get_source_count_by_id(inventory, source_id, item_id):
+def get_source_item_properties(entries, item_id):
+    variants = []
+
+    for entry in entries:
+        for stack in entry.get("stacks", []):
+            if stack.get("item_id") != item_id:
+                continue
+
+            properties = stack.get("properties")
+
+            if properties not in variants:
+                variants.append(properties)
+
+    return variants
+
+
+def get_source_count_by_id(
+    inventory,
+    source_id,
+    item_id,
+    properties=None
+):
     for entry in inventory.get("equipment", []):
         if entry.get("id") == source_id:
-            return get_source_item_count(entry, item_id)
+            return get_source_item_count(
+                entry,
+                item_id,
+                properties
+            )
 
     return None

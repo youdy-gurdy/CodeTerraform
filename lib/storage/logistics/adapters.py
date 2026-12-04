@@ -1,6 +1,6 @@
 # ==========================================
 # STORAGE MANAGER
-# TRANSFER ADAPTERS v1.3
+# TRANSFER ADAPTERS v1.4
 #
 # DESIGN:
 # - Transfer exact item variants across supported equipment.
@@ -652,6 +652,7 @@ def get_source_adapter(equipment):
     return None
 
 
+
 class SupplyDockDestinationAdapter:
 
     name = "supply_dock"
@@ -675,13 +676,6 @@ class SupplyDockDestinationAdapter:
         quantity,
         properties=None
     ):
-
-        if properties is not None:
-
-            return False, "unsupported_destination_properties", {
-                "item_id": item_id,
-                "properties": properties,
-            }
 
         order = equipment.current_order()
 
@@ -721,6 +715,7 @@ class SupplyDockDestinationAdapter:
                 "dock_count": dock_count,
                 "remaining": remaining,
                 "requested": quantity,
+                "properties": properties,
             }
 
         return True, "ok", {
@@ -728,7 +723,9 @@ class SupplyDockDestinationAdapter:
             "shipped": shipped.get(item_id, 0),
             "dock_count": dock_count,
             "remaining": remaining,
+            "properties": properties,
         }
+
 
 
 class PioneerDestinationAdapter:

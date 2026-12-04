@@ -1,8 +1,8 @@
 # ==========================================
-# SUPPLY DOCK CONTROLLER v1.0
+# SUPPLY DOCK CONTROLLER v1.1
 #
 # DESIGN:
-# - Process Supply Dock assignment and transfer commands.
+# - Process Supply Dock assignment and variant-aware transfer commands.
 # - Report results through Signal Bus with pending delivery recovery.
 # ==========================================
 
@@ -62,10 +62,6 @@ class SupplyDockController:
 
         self.pending_results = []
 
-    # ======================================
-    # HELPERS
-    # ======================================
-
     @staticmethod
     def get_value(obj, key, default=None):
 
@@ -90,10 +86,6 @@ class SupplyDockController:
         print("ORDER:", self.get_current_order_id())
         print("ENABLED:", self.dock.is_enabled())
         print("TOTAL:", self.dock.total())
-
-    # ======================================
-    # RESULT DELIVERY
-    # ======================================
 
     def flush_pending_results(self):
 
@@ -157,10 +149,6 @@ class SupplyDockController:
 
         return True
 
-    # ======================================
-    # ASSIGNMENT HANDLER
-    # ======================================
-
     def handle_assignment(self, value):
 
         action = "assign_order"
@@ -195,10 +183,6 @@ class SupplyDockController:
             )
 
         current = self.dock.current_order()
-
-        # ----------------------------------
-        # Existing order: reuse it
-        # ----------------------------------
 
         if current is not None:
 
@@ -269,10 +253,6 @@ class SupplyDockController:
                 "assigned",
                 "Existing order reused"
             )
-
-        # ----------------------------------
-        # New order
-        # ----------------------------------
 
         if self.dock.total() > 0:
 
@@ -363,16 +343,13 @@ class SupplyDockController:
             "Order assigned and shipping enabled"
         )
 
-    # ======================================
-    # TRANSFER PREFLIGHT
-    # ======================================
-
     def transfer_preflight(
         self,
         order_id,
         source_id,
         item_id,
-        quantity
+        quantity,
+        properties=None
     ):
 
         if (
@@ -385,6 +362,14 @@ class SupplyDockController:
                 "success": False,
                 "status": "invalid_quantity",
                 "message": "Quantity must be a positive integer",
+            }
+
+        if properties is not None and not isinstance(properties, dict):
+
+            return {
+                "success": False,
+                "status": "invalid_properties",
+                "message": "Properties must be a dictionary or None",
             }
 
         current = self.dock.current_order()
@@ -452,10 +437,6 @@ class SupplyDockController:
             "remaining": remaining,
         }
 
-    # ======================================
-    # TRANSFER HANDLER
-    # ======================================
-
     def handle_transfer(self, value):
 
         action = "deliver"
@@ -472,6 +453,7 @@ class SupplyDockController:
         order_id = value.get("order_id")
         source_id = value.get("source_id")
         item_id = value.get("item_id")
+        properties = value.get("properties")
         quantity = value.get("quantity")
 
         if value.get("action") != action:
@@ -499,7 +481,8 @@ class SupplyDockController:
             order_id,
             source_id,
             item_id,
-            quantity
+            quantity,
+            properties
         )
 
         if not preflight.get("success"):
@@ -511,18 +494,16 @@ class SupplyDockController:
                 preflight["message"],
                 source_id=source_id,
                 item_id=item_id,
+                properties=properties,
                 requested=quantity,
                 remaining=preflight.get("remaining")
             )
-
-        # ----------------------------------
-        # Generic transfer
-        # ----------------------------------
 
         print("=== GENERIC TRANSFER REQUEST ===")
         print("SOURCE:", source_id)
         print("DESTINATION:", self.dock_id)
         print("ITEM:", item_id)
+        print("PROPERTIES:", properties)
         print("QUANTITY:", quantity)
 
         try:
@@ -531,7 +512,8 @@ class SupplyDockController:
                 source_id,
                 self.dock_id,
                 item_id,
-                quantity
+                quantity,
+                properties
             )
 
         except Exception as error:
@@ -543,6 +525,7 @@ class SupplyDockController:
                 str(error),
                 source_id=source_id,
                 item_id=item_id,
+                properties=properties,
                 requested=quantity,
                 review_required=True
             )
@@ -558,16 +541,13 @@ class SupplyDockController:
                 result.get("message", "Generic transfer failed"),
                 source_id=source_id,
                 item_id=item_id,
+                properties=properties,
                 requested=quantity,
                 moved=result.get("moved"),
                 source_delta=result.get("source_delta"),
                 destination_delta=result.get("destination_delta"),
                 review_required=True
             )
-
-        # ----------------------------------
-        # Verified
-        # ----------------------------------
 
         return self.report_result(
             action,
@@ -576,16 +556,13 @@ class SupplyDockController:
             "Full transfer verified",
             source_id=source_id,
             item_id=item_id,
+            properties=properties,
             requested=quantity,
             moved=result.get("moved"),
             source_delta=result.get("source_delta"),
             destination_delta=result.get("destination_delta"),
             review_required=False
         )
-
-    # ======================================
-    # MESSAGE PROCESSING
-    # ======================================
 
     def process_channel(self, channel, handler):
 
@@ -637,26 +614,19 @@ class SupplyDockController:
 
         return processed
 
-    # ======================================
-    # MAIN LOOP
-    # ======================================
-
     def run(self):
 
-        print("=== SUPPLY DOCK CONTROLLER v1.0 ===")
+        print("=== SUPPLY DOCK CONTROLLER v1.1 ===")
         print("DOCK:", self.dock_id)
         print("MODE: CONTINUOUS")
-        print("REQUEST ID: DISABLED")
-        print("SESSION ID: DISABLED")
         print("TRANSFER EXECUTOR: ENABLED")
-        print("BUSY AUTO RETRY: DISABLED")
+        print("VARIANT TRANSFER: ENABLED")
         print("PENDING RESULT RETRY: ENABLED")
         print("POLL INTERVAL:", self.poll_interval)
 
         cycle = 0
 
         while True:
-
             cycle += 1
 
             print("\n=== CONTROLLER CYCLE", cycle, "===")

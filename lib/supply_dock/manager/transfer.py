@@ -1,10 +1,10 @@
 # ==========================================
 # SUPPLY DOCK MANAGER
-# TRANSFER EXECUTION v1.2
+# TRANSFER EXECUTION v1.3
 #
 # DESIGN:
 # - Assign orders and execute planned transfers.
-# - Match asynchronous transfer results to their exact requests.
+# - Match asynchronous results to exact item variants.
 # - Reconcile transfer state after acknowledgement timeouts.
 # - Retry safely when source stock is consumed by concurrent production.
 # ==========================================
@@ -61,22 +61,16 @@ def find_pending_result(
             continue
 
         if transfer_match is not None:
-            if (
-                result.get("source_id")
-                != transfer_match["source_id"]
-            ):
+            if result.get("source_id") != transfer_match["source_id"]:
                 continue
 
-            if (
-                result.get("item_id")
-                != transfer_match["item_id"]
-            ):
+            if result.get("item_id") != transfer_match["item_id"]:
                 continue
 
-            if (
-                result.get("requested")
-                != transfer_match["requested"]
-            ):
+            if result.get("requested") != transfer_match["requested"]:
+                continue
+
+            if result.get("properties") != transfer_match["properties"]:
                 continue
 
         return pending_results.pop(index)
@@ -240,6 +234,7 @@ def reconcile_transfer_timeout(
     order_id,
     source_id,
     item_id,
+    properties,
     requested,
     source_before,
     dock_before,
@@ -255,11 +250,13 @@ def reconcile_transfer_timeout(
     print("ORDER:", order_id)
     print("SOURCE:", source_id)
     print("ITEM:", item_id)
+    print("PROPERTIES:", properties)
     print("REQUESTED:", requested)
 
     transfer_match = {
         "source_id": source_id,
         "item_id": item_id,
+        "properties": properties,
         "requested": requested
     }
 
@@ -292,7 +289,8 @@ def reconcile_transfer_timeout(
     source_after = get_source_count_by_id(
         inventory_after,
         source_id,
-        item_id
+        item_id,
+        properties
     )
 
     dock_after = dock.count(item_id)
@@ -376,12 +374,14 @@ def execute_transfer(
 ):
     source_id = transfer["source_id"]
     item_id = transfer["item_id"]
+    properties = transfer.get("properties")
     quantity = transfer["quantity"]
 
     print("=== TRANSFER REQUEST ===")
     print("ORDER:", order_id)
     print("SOURCE:", source_id)
     print("ITEM:", item_id)
+    print("PROPERTIES:", properties)
     print("QUANTITY:", quantity)
 
     inventory_before = get_inventory(outpost_ids)
@@ -389,7 +389,8 @@ def execute_transfer(
     source_before = get_source_count_by_id(
         inventory_before,
         source_id,
-        item_id
+        item_id,
+        properties
     )
 
     if source_before is None:
@@ -429,6 +430,7 @@ def execute_transfer(
     transfer_match = {
         "source_id": source_id,
         "item_id": item_id,
+        "properties": properties,
         "requested": quantity
     }
 
@@ -440,6 +442,7 @@ def execute_transfer(
             "order_id": order_id,
             "source_id": source_id,
             "item_id": item_id,
+            "properties": properties,
             "quantity": quantity
         }
     )
@@ -461,6 +464,7 @@ def execute_transfer(
             order_id,
             source_id,
             item_id,
+            properties,
             quantity,
             source_before,
             dock_before,
