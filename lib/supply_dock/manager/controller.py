@@ -1,6 +1,6 @@
 # ==========================================
 # SUPPLY DOCK MANAGER
-# MANAGER CONTROLLER v1.0
+# MANAGER CONTROLLER v1.1
 #
 # DESIGN:
 # - Discover the configured outpost and its Supply Dock.
@@ -101,8 +101,52 @@ def dock_is_ready(dock):
     )
 
 
-def process_order(order, plan, orders_api, comms, dock, settings,
-                  pending_results, sleep_fn):
+def build_current_transfer_plan(
+    order_id,
+    orders_api,
+    dock,
+    settings
+):
+    current_order = orders.find_order(
+        orders_api,
+        order_id
+    )
+
+    if current_order is None:
+        raise RuntimeError(
+            "Order not found during transfer planning: "
+            + str(order_id)
+        )
+
+    current_inventory = inventory.get_inventory(
+        settings["OUTPOST_IDS"]
+    )
+
+    plan = planner.build_transfer_plan(
+        current_order,
+        current_inventory,
+        dock
+    )
+
+    if plan is None:
+        raise RuntimeError(
+            "Cannot complete order: insufficient stock"
+        )
+
+    print("REFRESHED TRANSFER PLAN:", plan)
+    return plan
+
+
+def process_order(
+    order,
+    plan,
+    orders_api,
+    comms,
+    dock,
+    settings,
+    pending_results,
+    sleep_fn
+):
     order_id = orders.get_order_id(order)
     order_kind = orders.get_value(order, "kind")
 
@@ -121,6 +165,13 @@ def process_order(order, plan, orders_api, comms, dock, settings,
         settings["RESULT_TIMEOUT_CYCLES"],
         settings["POLL_INTERVAL"],
         sleep_fn
+    )
+
+    plan = build_current_transfer_plan(
+        order_id,
+        orders_api,
+        dock,
+        settings
     )
 
     transfer.execute_transfer_plan(
@@ -160,7 +211,10 @@ def recover_existing_order(orders_api, dock, settings):
     print("ENABLED:", dock.is_enabled())
     print("TOTAL:", dock.total())
 
-    order = orders.find_order(orders_api, current_id)
+    order = orders.find_order(
+        orders_api,
+        current_id
+    )
 
     if order is None:
         raise RuntimeError(
@@ -169,6 +223,7 @@ def recover_existing_order(orders_api, dock, settings):
         )
 
     order_kind = orders.get_value(order, "kind")
+
     status = orders.get_order_status(
         orders_api,
         current_id,
@@ -183,12 +238,17 @@ def recover_existing_order(orders_api, dock, settings):
                 "Completed order still has active dock cargo"
             )
 
-        completion.clear_completed_order(current_id, dock)
+        completion.clear_completed_order(
+            current_id,
+            dock
+        )
+
         return None
 
     if status in ("unknown", "expired"):
         raise RuntimeError(
-            "Existing dock order cannot be recovered: " + str(status)
+            "Existing dock order cannot be recovered: "
+            + str(status)
         )
 
     current_inventory = inventory.get_inventory(
@@ -240,6 +300,7 @@ def run(get_component_fn, sleep_fn, settings):
     print("MODE: CONTINUOUS")
     print("OUTPOST:", outpost_id)
     print("RESULT BUFFER: ENABLED")
+    print("TRANSFER RESULT MATCHING: EXACT")
     print("TIMEOUT RECONCILIATION: ENABLED")
     print("AUTOMATIC TRANSFER RETRY: DISABLED")
 
@@ -278,7 +339,10 @@ def run(get_component_fn, sleep_fn, settings):
 
             if not dock_is_ready(dock):
                 print("DOCK BUSY")
-                print("CURRENT ORDER:", get_current_dock_order_id(dock))
+                print(
+                    "CURRENT ORDER:",
+                    get_current_dock_order_id(dock)
+                )
                 print("ENABLED:", dock.is_enabled())
                 print("TOTAL:", dock.total())
 
