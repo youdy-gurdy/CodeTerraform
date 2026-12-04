@@ -1,13 +1,12 @@
 # ==========================================
 # STORAGE MANAGER
-# TRANSFER EXECUTOR v1.3
+# TRANSFER EXECUTOR v1.4
 #
 # DESIGN:
 # - Execute transfers through source and destination adapters.
 # - Preserve exact item properties throughout transfers.
 # - Verify completed movement using the transfer API result.
 # - Revalidate transfer conditions immediately before execution.
-# - Restrict Battery Charger transfer routes.
 # - Detect duplicate material variant slots after delivery.
 # ==========================================
 
@@ -80,7 +79,7 @@ def validate_transfer_route(source_type, destination_type):
     if source_is_charger:
         return destination_type in BATTERY_CHARGER_ALLOWED_PEERS
 
-    return source_type in BATTERY_CHARGER_ALLOWED_PEERS
+    return source_type in ("warehouse", "inventory")
 
 
 def resolve_transfer_context(source_id, destination_id):
@@ -144,7 +143,7 @@ def resolve_transfer_context(source_id, destination_id):
         return None, make_result(
             False,
             "unsupported_transfer_route",
-            "Battery Charger transfers are limited to Warehouse",
+            "Battery Charger transfers require Warehouse or Inventory as source and Warehouse as destination",
             source_id=source_id,
             destination_id=destination_id,
             source_type=source_adapter.name,
@@ -511,7 +510,7 @@ def execute_transfer(
     destination_type = context["destination_type"]
 
     if (
-        source_type == "warehouse"
+        source_type in ("warehouse", "inventory")
         and destination_type == "battery_charger"
         and local_input_slot is None
     ):
@@ -519,7 +518,7 @@ def execute_transfer(
         return make_result(
             False,
             "local_input_required",
-            "Warehouse to Battery Charger transfer requires the local Charger input slot",
+            "Warehouse or Inventory to Battery Charger transfer requires the local Charger input slot",
             source_id=source_id,
             destination_id=destination_id
         )
@@ -569,7 +568,7 @@ def execute_transfer(
     try:
 
         if (
-            source_type == "warehouse"
+            source_type in ("warehouse", "inventory")
             and destination_type == "battery_charger"
         ):
 
