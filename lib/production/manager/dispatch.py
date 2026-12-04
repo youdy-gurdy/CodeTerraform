@@ -1,6 +1,6 @@
 # ==========================================
 # PRODUCTION
-# DISPATCH v1.1
+# DISPATCH v1.2
 #
 # DESIGN:
 # - Select production tasks and dispatch validated requests.
@@ -172,10 +172,9 @@ def calculate_batches(
 
     if storage is None:
 
-        if item_id in bootstrap_dispatched:
-            return 0
-
-        batches_needed = 1
+        # No storage target is available yet.
+        # Material and machine capacity determine the batch count.
+        batches_needed = None
 
     else:
 
@@ -211,7 +210,7 @@ def calculate_batches(
             batches_by_storage
         )
 
-    if batches_needed <= 0:
+    if batches_needed is not None and batches_needed <= 0:
         return 0
 
     available_machine_space = get_machine_input_capacity(
@@ -231,23 +230,38 @@ def calculate_batches(
         available_machine_space // input_per_batch
     )
 
-    batches_by_material = batches_needed
+    batches_by_material = None
 
     for material, required in recipe_data["inputs"].items():
 
         available = totals.get(material, 0)
         possible = available // required
 
-        batches_by_material = min(
-            batches_by_material,
-            possible
+        if batches_by_material is None:
+            batches_by_material = possible
+        else:
+            batches_by_material = min(
+                batches_by_material,
+                possible
+            )
+
+    if batches_by_material is None:
+        return 0
+
+    if batches_needed is None:
+
+        batches = min(
+            batches_by_machine,
+            batches_by_material
         )
 
-    batches = min(
-        batches_needed,
-        batches_by_machine,
-        batches_by_material
-    )
+    else:
+
+        batches = min(
+            batches_needed,
+            batches_by_machine,
+            batches_by_material
+        )
 
     return max(0, int(batches))
 
@@ -322,9 +336,6 @@ def select_task(
         )
 
         if storage is None:
-
-            if item_id in bootstrap_dispatched:
-                continue
 
             fill = -1.0
 
@@ -616,7 +627,6 @@ def dispatch_task(
     item_id = task["item"]
     recipe_data = task["recipe_data"]
 
-    is_bootstrap = task.get("bootstrap", False)
     batch_count = task.get("count", 1)
 
     if (
@@ -632,17 +642,27 @@ def dispatch_task(
 
         return False, request_counter
 
-    quantity = (
-        recipe_data["output_count"] * batch_count
-    )
+    output_per_batch = recipe_data["output_count"]
 
-    destination = check_output_destination(
-        outpost_id,
-        item_id,
-        quantity
-    )
+    destination = None
 
-    if destination is None:
+    # Reduce the batch count until the full output fits.
+    while batch_count > 0:
+
+        quantity = output_per_batch * batch_count
+
+        destination = check_output_destination(
+            outpost_id,
+            item_id,
+            quantity
+        )
+
+        if destination is not None:
+            break
+
+        batch_count -= 1
+
+    if batch_count <= 0 or destination is None:
 
         set_destination_cooldown(
             item_id,
@@ -652,6 +672,10 @@ def dispatch_task(
         )
 
         return False, request_counter
+
+    quantity = output_per_batch * batch_count
+
+    task["count"] = batch_count
 
     request_id, request_counter = create_request_id(
         clock,
@@ -724,7 +748,7 @@ def dispatch_task(
         "item": item_id,
         "count": batch_count,
         "expected_output": quantity,
-        "bootstrap": is_bootstrap,
+        "bootstrap": task.get("bootstrap", False),
         "destination_equipment": destination["equipment_id"],
         "pending_destination_check": False,
     }
@@ -733,9 +757,6 @@ def dispatch_task(
         request["order_id"] = task["order_id"]
 
     active_requests[machine_id] = request
-
-    if is_bootstrap:
-        bootstrap_dispatched.add(item_id)
 
     clear_destination_cooldown(
         item_id,
