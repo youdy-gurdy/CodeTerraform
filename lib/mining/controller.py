@@ -1,5 +1,5 @@
 # ==========================================
-# MINING CONTROLLER v1.2
+# MINING CONTROLLER v1.3
 # Continuous mining cycle orchestration
 # ==========================================
 
@@ -11,7 +11,12 @@ from .operations import mine_resources
 from .site_selection import find_nearest_mining_site
 
 
-BATTERY_HOLDER_MODULE = "battery_holder_small"
+BATTERY_HOLDER_MODULES = (
+    "battery_holder_small",
+    "battery_holder_medium",
+    "battery_holder_large",
+)
+
 REQUIRED_BATTERIES = 4
 
 
@@ -35,11 +40,11 @@ def check_equipment(pioneer):
     battery_holder_slots = [
         slot
         for slot in modules
-        if slot.module_id == BATTERY_HOLDER_MODULE
+        if slot.module_id in BATTERY_HOLDER_MODULES
     ]
 
     if not battery_holder_slots:
-        missing.append("Small battery holder")
+        missing.append("Battery holder")
 
     battery_count = sum(
         slot.internal_items.count("portable_battery")
@@ -66,6 +71,7 @@ def check_equipment(pioneer):
         return False
 
     print("Equipment check: OK")
+    print("Battery holders:", len(battery_holder_slots))
     print("Portable batteries:", battery_count)
 
     return True
