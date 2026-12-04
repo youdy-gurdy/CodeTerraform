@@ -1,6 +1,6 @@
 # ==========================================
 # PRODUCTION
-# PRODUCTION CONTROLLER v1.1
+# PRODUCTION CONTROLLER v1.2
 #
 # DESIGN:
 # - Manage the common production lifecycle.
@@ -238,18 +238,39 @@ class ProductionController:
             "input_recovery_status"
         )
 
-        if status != previous_status:
+        self.orphan_state["input_recovery_status"] = status
+        self.orphan_state["input_recovery_message"] = message
 
-            if status == "retained":
-                print("ORPHAN INPUTS RETAINED:", message)
+        if "missing_fluids" in result:
+            self.orphan_state["missing_fluids"] = (
+                result["missing_fluids"]
+            )
+        else:
+            self.orphan_state.pop(
+                "missing_fluids",
+                None
+            )
 
-            elif status == "cleared":
-                print("ORPHAN INPUTS CLEARED:", message)
+        if status == previous_status:
+            return
 
-            else:
-                print("ORPHAN INPUT RECOVERY BLOCKED:", message)
+        if status == "retained":
+            print("ORPHAN INPUTS RETAINED:", message)
 
-            self.orphan_state["input_recovery_status"] = status
+        elif status == "cleared":
+            print("ORPHAN INPUTS CLEARED:", message)
+
+        elif status == "fluid_waiting":
+
+            print("ORPHAN INPUTS WAITING FOR FLUID:")
+            print("MESSAGE:", message)
+            print(
+                "MISSING FLUIDS:",
+                result.get("missing_fluids", {})
+            )
+
+        else:
+            print("ORPHAN INPUT RECOVERY BLOCKED:", message)
 
     def check_orphan_completion(self):
 
@@ -754,6 +775,27 @@ class ProductionController:
             "progress": self.machine.get_progress(),
         }
 
+        if self.orphan_state is not None:
+
+            status["orphan_input_recovery_status"] = (
+                self.orphan_state.get(
+                    "input_recovery_status"
+                )
+            )
+
+            status["orphan_input_recovery_message"] = (
+                self.orphan_state.get(
+                    "input_recovery_message"
+                )
+            )
+
+            status["orphan_missing_fluids"] = (
+                self.orphan_state.get(
+                    "missing_fluids",
+                    {}
+                )
+            )
+
         if self.has_byproduct_buffer():
 
             status["byproduct_count"] = (
@@ -810,7 +852,7 @@ class ProductionController:
 
     def startup(self):
 
-        print("=== PRODUCTION CONTROLLER v1.1 ===")
+        print("=== PRODUCTION CONTROLLER v1.2 ===")
         print("MACHINE:", self.machine_id)
         print("OUTPOST:", self.outpost_id)
         print("COMMAND CHANNEL:", self.command_channel)
@@ -828,6 +870,7 @@ class ProductionController:
         print("SHARED DELIVERY: ENABLED")
         print("ORPHAN MANAGEMENT: ENABLED")
         print("AUTOMATIC ORPHAN DELIVERY: ENABLED")
+        print("FLUID-AWARE ORPHAN RECOVERY: ENABLED")
         print("RECOVERY COMMANDS: DISABLED")
         print(
             "BUSY TRANSFER RETRY:",

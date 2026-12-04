@@ -1,11 +1,11 @@
 # ==========================================
 # PRODUCTION
-# MACHINE ADAPTER v1.2
+# MACHINE ADAPTER v1.3
 #
 # DESIGN:
 # - Provide a unified interface for production machines.
 # - Abstract machine-specific access.
-# - Automatically connect local water supply for water recipes.
+# - Clear orphan inputs when required fluids are unavailable.
 # ==========================================
 
 from production.logistics.input_loader import load_recipe_inputs
@@ -99,63 +99,10 @@ class BaseMachineAdapter:
     def get_input_state(self):
         raise NotImplementedError
 
-    def recover_stale_inputs(self):
+    def get_fluid_input_state(self, fluid_inputs):
+        return {}
 
-        input_state = self.get_input_state()
-        input_items = input_state.get("items", {})
-
-        if not isinstance(input_items, dict):
-            return {
-                "status": "blocked",
-                "message": "Invalid input inventory state",
-            }
-
-        try:
-            recipe_inputs = self.machine.get_recipe_inputs()
-        except Exception:
-            recipe_inputs = None
-
-        can_resume = (
-            isinstance(recipe_inputs, dict)
-            and bool(recipe_inputs)
-        )
-
-        if can_resume:
-
-            has_requirement = False
-
-            for item_id, required in recipe_inputs.items():
-
-                if (
-                    isinstance(required, bool)
-                    or not isinstance(required, int)
-                    or required < 0
-                ):
-                    can_resume = False
-                    break
-
-                if required == 0:
-                    continue
-
-                has_requirement = True
-                available = input_items.get(item_id, 0)
-
-                if (
-                    isinstance(available, bool)
-                    or not isinstance(available, int)
-                    or available < required
-                ):
-                    can_resume = False
-                    break
-
-            if not has_requirement:
-                can_resume = False
-
-        if can_resume:
-            return {
-                "status": "retained",
-                "message": "Enough solid inputs remain for one craft",
-            }
+    def flush_stale_inputs(self):
 
         try:
             self.machine.input.flush()
@@ -172,12 +119,178 @@ class BaseMachineAdapter:
         if verified_count == 0 and verified_items == {}:
             return {
                 "status": "cleared",
-                "message": "Solid input buffer cleared and verified",
+                "message": "Input buffer cleared and verified",
             }
 
         return {
             "status": "blocked",
             "message": "Input buffer is not empty after flush",
+        }
+
+    def recover_stale_inputs(self):
+
+        if self.is_running():
+            return {
+                "status": "blocked",
+                "message": "Machine is running",
+            }
+
+        if self.get_progress() != 0:
+            return {
+                "status": "blocked",
+                "message": "Machine progress is not zero",
+            }
+
+        for buffer in self.get_output_buffers():
+            if slot_total(buffer["slot"]) > 0:
+                return {
+                    "status": "blocked",
+                    "message": "Output buffer is not empty",
+                }
+
+        input_state = self.get_input_state()
+        input_items = input_state.get("items", {})
+
+        if not isinstance(input_items, dict):
+            return {
+                "status": "blocked",
+                "message": "Invalid input inventory state",
+            }
+
+        if input_state.get("count", 0) <= 0 and not input_items:
+            return {
+                "status": "cleared",
+                "message": "Input buffer is already empty",
+            }
+
+        try:
+            recipe_id, _ = self.get_current_recipe_info()
+        except Exception as error:
+            return {
+                "status": "blocked",
+                "message": "Recipe inspection failed: " + str(error),
+            }
+
+        if not recipe_id:
+            return self.flush_stale_inputs()
+
+        try:
+            recipe = self.get_recipe(recipe_id)
+        except Exception as error:
+            return {
+                "status": "blocked",
+                "message": "Recipe lookup failed: " + str(error),
+            }
+
+        if recipe is None:
+            return {
+                "status": "blocked",
+                "message": "Current recipe could not be found",
+            }
+
+        recipe_inputs = getattr(recipe, "inputs", None)
+
+        if not isinstance(recipe_inputs, dict):
+            return {
+                "status": "blocked",
+                "message": "Invalid recipe solid inputs",
+            }
+
+        has_solid_requirement = False
+
+        for item_id, required in recipe_inputs.items():
+
+            if (
+                isinstance(required, bool)
+                or not isinstance(required, int)
+                or required < 0
+            ):
+                return {
+                    "status": "blocked",
+                    "message": "Invalid solid input requirement",
+                }
+
+            if required == 0:
+                continue
+
+            has_solid_requirement = True
+            available = input_items.get(item_id, 0)
+
+            if (
+                isinstance(available, bool)
+                or not isinstance(available, int)
+                or available < required
+            ):
+                return self.flush_stale_inputs()
+
+        if recipe_inputs and not has_solid_requirement:
+            return self.flush_stale_inputs()
+
+        fluid_inputs = getattr(
+            recipe,
+            "fluid_inputs",
+            {}
+        ) or {}
+
+        if not isinstance(fluid_inputs, dict):
+            return {
+                "status": "blocked",
+                "message": "Invalid recipe fluid inputs",
+            }
+
+        if fluid_inputs:
+
+            try:
+                fluid_state = self.get_fluid_input_state(
+                    fluid_inputs
+                )
+            except Exception as error:
+                return {
+                    "status": "blocked",
+                    "message": "Fluid inspection failed: " + str(error),
+                }
+
+            for port_name, required in fluid_inputs.items():
+
+                if (
+                    isinstance(required, bool)
+                    or not isinstance(required, (int, float))
+                    or required < 0
+                ):
+                    return {
+                        "status": "blocked",
+                        "message": "Invalid fluid requirement: " + str(port_name),
+                    }
+
+                if required == 0:
+                    continue
+
+                state = fluid_state.get(port_name)
+
+                if not isinstance(state, dict):
+                    return {
+                        "status": "blocked",
+                        "message": "Fluid port state unavailable: " + str(port_name),
+                    }
+
+                available = state.get("level")
+                connected_id = state.get("connected_id")
+
+                if (
+                    isinstance(available, bool)
+                    or not isinstance(available, (int, float))
+                ):
+                    return {
+                        "status": "blocked",
+                        "message": "Invalid fluid level: " + str(port_name),
+                    }
+
+                if not connected_id or available < required:
+                    return self.flush_stale_inputs()
+
+        return {
+            "status": "retained",
+            "message": "Solid and fluid inputs are sufficient for one craft",
         }
 
     def load_inputs(self, recipe, batches):
@@ -231,6 +344,21 @@ class FabricatorAdapter(BaseMachineAdapter):
 
     def outpost_id(self):
         return self.machine.outpost.id
+
+    def get_fluid_input_state(self, fluid_inputs):
+
+        state = {}
+
+        for port_name in fluid_inputs:
+
+            port = getattr(self.machine, port_name)
+
+            state[port_name] = {
+                "level": port.level(),
+                "connected_id": port.connected_id(),
+            }
+
+        return state
 
     def ensure_water_connection(self, recipe):
 
