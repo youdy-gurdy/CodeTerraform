@@ -6,8 +6,10 @@
 from vehicle.navigation import travel_to, return_to_base
 
 from .state import (
-    load_deferred_contacts,
-    save_deferred_contacts
+    load_sonar_results,
+    save_sonar_results,
+    get_tier_history,
+    get_deferred_coordinates
 )
 
 from .survey import scan_and_survey
@@ -74,25 +76,44 @@ def run(
     reserve
 ):
 
-    deferred_wrong_scanner = load_deferred_contacts(notebook)
+    histories = load_sonar_results(notebook)
 
-    attempted = set(deferred_wrong_scanner)
+    tier_name, tier_history = get_tier_history(
+        histories,
+        sonar.tier()
+    )
+
+    deferred_contacts = get_deferred_coordinates(
+        tier_history
+    )
+
+    attempted = set(deferred_contacts)
 
     def save_state():
-        save_deferred_contacts(
+
+        save_sonar_results(
             notebook,
-            deferred_wrong_scanner
+            histories
         )
+
+    # Persist migration and initialize the current tier.
+    save_state()
 
     print("=== SCOUT AUTO EXPLORATION V1.0 ===")
     print("Return base:", base_x, base_y)
     print("Mode: Multi-POI exploration")
-    print("Loaded deferred contacts:", len(deferred_wrong_scanner))
+    print("Sonar history:", tier_name)
+    print("Loaded deferred contacts:", len(deferred_contacts))
 
     print("=== SONAR CONFIGURATION ===")
     print("Sonar range:", sonar.range(), "m")
     print("Hardness limit:", sonar.hardness_limit())
     print("Survey tier:", sonar.tier())
+    print("==============================")
+
+    print("Tier surveyed:", len(tier_history["surveyed"]))
+    print("Tier blocked:", len(tier_history["blocked"]))
+    print("Tier deferred:", len(tier_history["deferred"]))
 
     def return_and_charge():
 
@@ -139,8 +160,8 @@ def run(
             show_poi_summary(nocturna, journal)
 
             print(
-                "Deferred unsupported scanner contacts:",
-                len(deferred_wrong_scanner)
+                "Deferred contacts for this tier:",
+                len(tier_history["deferred"])
             )
 
             break
@@ -216,7 +237,7 @@ def run(
             target_x,
             target_y,
             attempted,
-            deferred_wrong_scanner,
+            tier_history,
             save_state
         )
 
@@ -233,14 +254,14 @@ def run(
             target_y,
             target_scanned,
             target_kind,
-            deferred_wrong_scanner
+            deferred_contacts
         )
 
         report_sortie_progress(
             scan_data["survey_success"],
             scan_data["survey_failure"],
             attempted,
-            deferred_wrong_scanner,
+            tier_history["deferred"],
             pioneer.battery
         )
 

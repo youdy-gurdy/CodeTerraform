@@ -86,7 +86,7 @@ def report_target_status(
     target_y,
     target_scanned,
     target_kind,
-    deferred_wrong_scanner
+    deferred_contacts
 ):
 
     print("=== TARGET POI STATUS ===")
@@ -102,7 +102,7 @@ def report_target_status(
 
     elif target_scanned is False:
 
-        if coordinates in deferred_wrong_scanner:
+        if coordinates in deferred_contacts:
 
             print("Target POI deferred")
             print("A different scanner type is required")
@@ -122,7 +122,7 @@ def report_sortie_progress(
     survey_success,
     survey_failure,
     attempted,
-    deferred_wrong_scanner,
+    deferred_contacts,
     battery
 ):
 
@@ -132,6 +132,6 @@ def report_sortie_progress(
     print("Attempted coordinates:", len(attempted))
     print(
         "Persisted deferred contacts:",
-        len(deferred_wrong_scanner)
+        len(deferred_contacts)
     )
     print("Remaining battery:", battery.wh())
