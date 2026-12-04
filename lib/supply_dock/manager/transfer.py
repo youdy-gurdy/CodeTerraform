@@ -1,11 +1,12 @@
 # ==========================================
 # SUPPLY DOCK MANAGER
-# TRANSFER EXECUTION v1.1
+# TRANSFER EXECUTION v1.2
 #
 # DESIGN:
 # - Assign orders and execute planned transfers.
 # - Match asynchronous transfer results to their exact requests.
 # - Reconcile transfer state after acknowledgement timeouts.
+# - Retry safely when source stock is consumed by concurrent production.
 # ==========================================
 
 from .inventory import get_inventory, get_source_count_by_id
@@ -398,9 +399,10 @@ def execute_transfer(
         )
 
     if source_before < quantity:
-        raise RuntimeError(
-            "Transfer source inventory changed before request"
-        )
+        print("TRANSFER DEFERRED: SOURCE STOCK CHANGED")
+        print("SOURCE COUNT:", source_before)
+        print("REQUIRED:", quantity)
+        return False
 
     dock_before = dock.count(item_id)
 
@@ -473,6 +475,12 @@ def execute_transfer(
 
     print("TRANSFER RESULT:", result)
 
+    if result.get("status") == "insufficient_stock":
+        print("TRANSFER DEFERRED: SOURCE VALIDATION FAILED")
+        print("SOURCE COUNT:", result.get("source_count"))
+        print("REQUIRED:", result.get("required", quantity))
+        return False
+
     if result.get("status") != "accepted":
         raise RuntimeError(
             "Transfer rejected: "
@@ -500,7 +508,7 @@ def execute_transfer_plan(
     print("TRANSFER COUNT:", len(plan))
 
     for transfer in plan:
-        execute_transfer(
+        accepted = execute_transfer(
             order_id,
             transfer,
             dock,
@@ -514,6 +522,10 @@ def execute_transfer_plan(
             sleep_fn,
             outpost_ids
         )
+
+        if not accepted:
+            print("TRANSFER PLAN DEFERRED")
+            return False
 
     print("ALL TRANSFERS ACCEPTED")
     return True

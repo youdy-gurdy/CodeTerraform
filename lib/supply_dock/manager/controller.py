@@ -1,10 +1,11 @@
 # ==========================================
 # SUPPLY DOCK MANAGER
-# MANAGER CONTROLLER v1.1
+# MANAGER CONTROLLER v1.2
 #
 # DESIGN:
 # - Discover the configured outpost and its Supply Dock.
 # - Coordinate order selection, transfer and completion.
+# - Defer orders when concurrent inventory changes cause stock shortages.
 # - Recover an existing dock order after restart.
 # ==========================================
 
@@ -129,9 +130,8 @@ def build_current_transfer_plan(
     )
 
     if plan is None:
-        raise RuntimeError(
-            "Cannot complete order: insufficient stock"
-        )
+        print("TRANSFER PLAN DEFERRED: INSUFFICIENT STOCK")
+        return None
 
     print("REFRESHED TRANSFER PLAN:", plan)
     return plan
@@ -174,7 +174,11 @@ def process_order(
         settings
     )
 
-    transfer.execute_transfer_plan(
+    if plan is None:
+        print("ORDER DEFERRED: WAITING FOR INVENTORY")
+        return False
+
+    accepted = transfer.execute_transfer_plan(
         order_id,
         plan,
         dock,
@@ -188,6 +192,10 @@ def process_order(
         sleep_fn,
         settings["OUTPOST_IDS"]
     )
+
+    if not accepted:
+        print("ORDER DEFERRED: WAITING FOR INVENTORY")
+        return False
 
     return completion.wait_for_completion(
         order_id,
@@ -262,9 +270,8 @@ def recover_existing_order(orders_api, dock, settings):
     )
 
     if plan is None:
-        raise RuntimeError(
-            "Cannot complete existing order: insufficient stock"
-        )
+        print("EXISTING ORDER DEFERRED: INSUFFICIENT STOCK")
+        return order, None
 
     print("RECOVERED TRANSFER PLAN:", plan)
     return order, plan
@@ -302,7 +309,8 @@ def run(get_component_fn, sleep_fn, settings):
     print("RESULT BUFFER: ENABLED")
     print("TRANSFER RESULT MATCHING: EXACT")
     print("TIMEOUT RECONCILIATION: ENABLED")
-    print("AUTOMATIC TRANSFER RETRY: DISABLED")
+    print("STOCK SHORTAGE RETRY: ENABLED")
+    print("AUTOMATIC RETRY AFTER AMBIGUOUS TRANSFER: DISABLED")
 
     cycle = 0
 
@@ -323,7 +331,12 @@ def run(get_component_fn, sleep_fn, settings):
             if recovered is not None:
                 order, plan = recovered
 
-                process_order(
+                if plan is None:
+                    print("ORDER WAITING FOR STOCK")
+                    sleep_fn(settings["POLL_INTERVAL"])
+                    continue
+
+                completed = process_order(
                     order,
                     plan,
                     orders_api,
@@ -334,7 +347,12 @@ def run(get_component_fn, sleep_fn, settings):
                     sleep_fn
                 )
 
-                print("RECOVERED ORDER CYCLE COMPLETE")
+                if completed:
+                    print("RECOVERED ORDER CYCLE COMPLETE")
+                else:
+                    print("RECOVERED ORDER DEFERRED")
+                    sleep_fn(settings["POLL_INTERVAL"])
+
                 continue
 
             if not dock_is_ready(dock):
@@ -385,6 +403,9 @@ def run(get_component_fn, sleep_fn, settings):
 
             if completed:
                 print("ORDER CYCLE COMPLETE")
+            else:
+                print("ORDER DEFERRED")
+                sleep_fn(settings["POLL_INTERVAL"])
 
         except Exception as error:
             print("=== MANAGER ERROR ===")
