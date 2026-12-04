@@ -61,6 +61,7 @@ def get_poi_status(nocturna, x, y):
 
 def run(
     pioneer,
+    sonar,
     nocturna,
     journal,
     notebook,
@@ -87,6 +88,11 @@ def run(
     print("Return base:", base_x, base_y)
     print("Mode: Multi-POI exploration")
     print("Loaded deferred contacts:", len(deferred_wrong_scanner))
+
+    print("=== SONAR CONFIGURATION ===")
+    print("Sonar range:", sonar.range(), "m")
+    print("Hardness limit:", sonar.hardness_limit())
+    print("Survey tier:", sonar.tier())
 
     def return_and_charge():
 
@@ -206,7 +212,7 @@ def run(
         print("Remaining battery:", pioneer.battery.wh())
 
         scan_data = scan_and_survey(
-            pioneer.sonar,
+            sonar,
             target_x,
             target_y,
             attempted,

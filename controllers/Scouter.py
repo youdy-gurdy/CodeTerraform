@@ -12,6 +12,7 @@ from scouting.exploration import run
 nocturna = get_component("nocturna")
 journal = get_component("journal")
 notebook = get_component("notebook")
+sonar = self.sonar
 
 if notebook is None:
     raise Exception("Data Archive is required for persistent Scout state")
@@ -31,6 +32,7 @@ RESERVE = 40
 
 run(
     self,
+    sonar,
     nocturna,
     journal,
     notebook,
