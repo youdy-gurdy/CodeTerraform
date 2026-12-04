@@ -1,10 +1,11 @@
 # ==========================================
 # STORAGE MANAGER
-# TRANSFER EXECUTOR v1.4
+# TRANSFER EXECUTOR v1.5
 #
 # DESIGN:
 # - Execute transfers through source and destination adapters.
 # - Preserve exact item properties throughout transfers.
+# - Route explicit waste transfers through the disposal InputSlot.
 # - Verify completed movement using the transfer API result.
 # - Revalidate transfer conditions immediately before execution.
 # - Detect duplicate material variant slots after delivery.
@@ -601,6 +602,17 @@ def execute_transfer(
                         properties,
                         "exact"
                     )
+
+        elif destination_type == "waste_disposal":
+
+            transfer, connection = destination_adapter.transfer(
+                source,
+                destination,
+                destination_id,
+                item_id,
+                quantity,
+                properties
+            )
 
         else:
 

@@ -1,11 +1,11 @@
 # ==========================================
 # STORAGE MANAGER
-# TRANSFER ADAPTERS v1.4
+# TRANSFER ADAPTERS v1.5
 #
 # DESIGN:
 # - Transfer exact item variants across supported equipment.
 # - Preserve item properties through source and destination APIs.
-# - Validate variant-specific inventory and destination capacity.
+# - Validate destination-specific requirements before transfer.
 # - Verify InputSlot connections and retry busy transfers.
 # ==========================================
 
@@ -652,7 +652,6 @@ def get_source_adapter(equipment):
     return None
 
 
-
 class SupplyDockDestinationAdapter:
 
     name = "supply_dock"
@@ -725,7 +724,6 @@ class SupplyDockDestinationAdapter:
             "remaining": remaining,
             "properties": properties,
         }
-
 
 
 class PioneerDestinationAdapter:
@@ -1140,7 +1138,84 @@ class WarehouseDestinationAdapter:
         }
 
 
+class WasteDisposalDestinationAdapter:
+
+    name = "waste_disposal"
+
+    def supports(self, equipment):
+
+        return (
+            hasattr(equipment, "input")
+            and hasattr(equipment, "set_mode")
+            and hasattr(equipment, "set_enabled")
+            and hasattr(equipment, "is_enabled")
+            and hasattr(equipment, "mode")
+            and hasattr(equipment, "status")
+            and hasattr(equipment, "item_throughput")
+        )
+
+    def count(self, equipment, item_id, properties=None):
+
+        if hasattr(equipment.input, "stacks"):
+
+            return get_item_count(
+                equipment.input,
+                item_id,
+                properties
+            )
+
+        return 0
+
+    def validate(
+        self,
+        equipment,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        selected_mode = equipment.mode()
+
+        if selected_mode != "items":
+
+            return False, "waste_disposal_mode_mismatch", {
+                "mode": selected_mode,
+                "required_mode": "items",
+            }
+
+        if not equipment.is_enabled():
+
+            return False, "waste_disposal_disabled", {
+                "status": equipment.status(),
+            }
+
+        return True, "ok", {
+            "mode": selected_mode,
+            "status": equipment.status(),
+            "enabled": True,
+        }
+
+    def transfer(
+        self,
+        source,
+        destination,
+        destination_id,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        return transfer_input(
+            destination.input,
+            source.id,
+            item_id,
+            quantity,
+            properties
+        )
+
+
 DESTINATION_ADAPTERS = [
+    WasteDisposalDestinationAdapter(),
     SupplyDockDestinationAdapter(),
     BatteryChargerDestinationAdapter(),
     PioneerDestinationAdapter(),
