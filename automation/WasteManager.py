@@ -2,14 +2,13 @@
 # WASTE MANAGER v1.0
 #
 # DESIGN:
-# - Monitor assigned outpost inventory and dispose excess salt.
-# - Detect one Waste Disposal Unit from the assigned outpost.
-# - Validate disposal buffers and stop safely on unexpected items.
-# - Retry disposal unit shutdown and recover enabled units.
+# - Monitor assigned outpost inventory and dispose excess items.
+# - Delegate Waste Disposal hardware operations to its Controller.
+# - Transfer through Storage Manager and verify processing completion.
+# - Recover interrupted disposal from the local input buffer.
 # ==========================================
 
 from storage.core.query import get_outpost_inventory_snapshot
-from storage.logistics.transfer import execute_transfer
 
 
 OUTPOST_ID = "outpost_4"
@@ -27,8 +26,24 @@ WASTE_ITEM_CAPACITY = 200
 PROCESS_POLL_INTERVAL = 2
 PROCESS_TIMEOUT = 300
 
+COMMAND_TIMEOUT = 30
+TRANSFER_COMMAND_TIMEOUT = 90
+
 DISABLE_RETRY_ATTEMPTS = 3
 DISABLE_RETRY_INTERVAL = 2
+
+
+COMMAND_CHANNEL_PREFIX = "waste.command."
+RESULT_CHANNEL_PREFIX = "waste.result."
+
+
+comms = get_component("comms")
+
+if comms is None:
+    raise RuntimeError("Signal Bus unavailable")
+
+
+request_sequence = 0
 
 
 def get_value(obj, key, default=None):
@@ -37,6 +52,155 @@ def get_value(obj, key, default=None):
         return obj.get(key, default)
 
     return getattr(obj, key, default)
+
+
+def next_request_id():
+
+    global request_sequence
+
+    request_sequence += 1
+
+    return (
+        "waste-"
+        + OUTPOST_ID
+        + "-"
+        + str(request_sequence)
+    )
+
+
+def get_command_channel(waste_unit_id):
+
+    return (
+        COMMAND_CHANNEL_PREFIX
+        + waste_unit_id
+    )
+
+
+def get_result_channel(waste_unit_id):
+
+    return (
+        RESULT_CHANNEL_PREFIX
+        + waste_unit_id
+    )
+
+
+def send_command(
+    waste_unit_id,
+    action,
+    **kwargs
+):
+
+    request_id = next_request_id()
+
+    payload = {
+        "request_id": request_id,
+        "action": action,
+    }
+
+    payload.update(kwargs)
+
+    result = comms.send(
+        get_command_channel(waste_unit_id),
+        payload
+    )
+
+    if get_value(result, "status") != "ok":
+        raise RuntimeError(
+            "WASTE_COMMAND_SEND_FAILED: "
+            + str(get_value(result, "message", ""))
+        )
+
+    print(
+        "WASTE COMMAND SENT:",
+        action,
+        "UNIT:",
+        waste_unit_id,
+        "REQUEST:",
+        request_id
+    )
+
+    return request_id
+
+
+def wait_for_result(
+    waste_unit_id,
+    request_id,
+    timeout=COMMAND_TIMEOUT
+):
+
+    elapsed = 0
+
+    result_channel = get_result_channel(
+        waste_unit_id
+    )
+
+    while elapsed <= timeout:
+
+        while True:
+
+            received = comms.receive(
+                result_channel
+            )
+
+            if received is None:
+                break
+
+            packet = get_value(
+                received,
+                "packet"
+            )
+
+            if packet is None:
+                break
+
+            value = get_value(
+                packet,
+                "value"
+            )
+
+            if not isinstance(value, dict):
+                continue
+
+            if value.get("request_id") != request_id:
+                continue
+
+            return value
+
+        sleep(PROCESS_POLL_INTERVAL)
+        elapsed += PROCESS_POLL_INTERVAL
+
+    raise RuntimeError(
+        "WASTE_COMMAND_TIMEOUT: "
+        + request_id
+    )
+
+
+def request_command(
+    waste_unit_id,
+    action,
+    timeout=COMMAND_TIMEOUT,
+    **kwargs
+):
+
+    request_id = send_command(
+        waste_unit_id,
+        action,
+        **kwargs
+    )
+
+    result = wait_for_result(
+        waste_unit_id,
+        request_id,
+        timeout
+    )
+
+    print(
+        "WASTE COMMAND RESULT:",
+        action,
+        result
+    )
+
+    return result
 
 
 def is_waste_disposal_unit(equipment):
@@ -95,7 +259,9 @@ def get_outpost_inventory(outpost_id):
     )
 
     if not isinstance(snapshot, dict):
-        raise RuntimeError("INVALID_INVENTORY_SNAPSHOT")
+        raise RuntimeError(
+            "INVALID_INVENTORY_SNAPSHOT"
+        )
 
     if not snapshot.get("success", False):
         raise RuntimeError(
@@ -114,7 +280,9 @@ def get_outpost_inventory(outpost_id):
     equipment = snapshot.get("equipment", [])
 
     if not isinstance(equipment, list):
-        raise RuntimeError("INVALID_EQUIPMENT_SNAPSHOT")
+        raise RuntimeError(
+            "INVALID_EQUIPMENT_SNAPSHOT"
+        )
 
     outpost_equipment = []
 
@@ -171,7 +339,10 @@ def get_item_storage(item_id, equipment):
             "material": item_id,
             "count": total_count,
             "capacity": total_capacity,
-            "space": max(0, total_capacity - total_count),
+            "space": max(
+                0,
+                total_capacity - total_count
+            ),
             "equipment_type": entry.get("type"),
         })
 
@@ -197,24 +368,35 @@ def get_input_buffer_count(waste_unit):
     return total
 
 
-def validate_input_buffer(waste_unit, expected_item_id):
+def inspect_input_buffer(waste_unit):
+
+    total = 0
+    item_ids = set()
 
     for stack in waste_unit.input.stacks():
 
         if stack.count <= 0:
             continue
 
-        if stack.id != expected_item_id:
-            raise RuntimeError(
-                "WASTE_BUFFER_UNEXPECTED_ITEM: "
-                + str(stack.id)
-            )
-
         if stack.properties is not None:
             raise RuntimeError(
                 "WASTE_BUFFER_UNEXPECTED_PROPERTIES: "
                 + str(stack.id)
             )
+
+        total += stack.count
+        item_ids.add(stack.id)
+
+    if len(item_ids) > 1:
+        raise RuntimeError(
+            "WASTE_BUFFER_MULTIPLE_ITEMS: "
+            + str(item_ids)
+        )
+
+    if total <= 0:
+        return 0, None
+
+    return total, next(iter(item_ids))
 
 
 def wait_until_empty(waste_unit):
@@ -226,9 +408,6 @@ def wait_until_empty(waste_unit):
         buffer_count = get_input_buffer_count(
             waste_unit
         )
-
-        if buffer_count <= 0:
-            return True
 
         if not waste_unit.is_enabled():
             raise RuntimeError(
@@ -247,64 +426,94 @@ def wait_until_empty(waste_unit):
                 "WASTE_UNIT_DISABLED_DURING_PROCESSING"
             )
 
+        if status not in ("idle", "processing"):
+            raise RuntimeError(
+                "WASTE_UNIT_UNKNOWN_STATUS: "
+                + str(status)
+            )
+
+        if buffer_count <= 0 and status == "idle":
+            return True
+
         if elapsed >= PROCESS_TIMEOUT:
             raise RuntimeError(
                 "WASTE_PROCESSING_TIMEOUT: "
                 + str(buffer_count)
+                + " STATUS: "
+                + str(status)
             )
 
         sleep(PROCESS_POLL_INTERVAL)
         elapsed += PROCESS_POLL_INTERVAL
 
 
-def set_waste_mode(waste_unit):
+def start_waste_unit(waste_unit):
 
-    result = waste_unit.set_mode("items")
+    result = request_command(
+        waste_unit.id,
+        "start",
+        mode="items"
+    )
 
-    if get_value(result, "status") != "ok":
+    if result.get("status") != "started":
         raise RuntimeError(
-            "WASTE_MODE_CHANGE_FAILED: "
-            + str(get_value(result, "message", ""))
+            "WASTE_START_FAILED: "
+            + str(result)
         )
 
-    if waste_unit.mode() != "items":
-        raise RuntimeError("WASTE_MODE_NOT_ITEMS")
-
-
-def enable_waste_unit(waste_unit):
-
-    result = waste_unit.set_enabled(True)
-
-    if get_value(result, "status") != "ok":
+    if not result.get("enabled"):
         raise RuntimeError(
-            "WASTE_ENABLE_FAILED: "
-            + str(get_value(result, "message", ""))
+            "WASTE_UNIT_ENABLE_NOT_VERIFIED"
         )
 
-    if not waste_unit.is_enabled():
-        raise RuntimeError("WASTE_UNIT_NOT_ENABLED")
+    if result.get("mode") != "items":
+        raise RuntimeError(
+            "WASTE_UNIT_MODE_NOT_VERIFIED"
+        )
+
+    print(
+        "WASTE_UNIT_ENABLED:",
+        waste_unit.id,
+        "MODE:",
+        result.get("mode")
+    )
 
 
-def disable_waste_unit(waste_unit):
+def stop_waste_unit(waste_unit):
 
-    if not waste_unit.is_enabled():
-        return True
+    last_error = None
 
     for attempt in range(DISABLE_RETRY_ATTEMPTS):
 
-        result = waste_unit.set_enabled(False)
+        try:
 
-        if (
-            get_value(result, "status") == "ok"
-            and not waste_unit.is_enabled()
-        ):
-            print("WASTE_UNIT_DISABLED")
-            return True
+            result = request_command(
+                waste_unit.id,
+                "stop"
+            )
+
+            if (
+                result.get("status") == "stopped"
+                and not result.get("enabled")
+            ):
+
+                print(
+                    "WASTE_UNIT_DISABLED:",
+                    waste_unit.id
+                )
+
+                return True
+
+            last_error = str(result)
+
+        except Exception as error:
+
+            last_error = str(error)
 
         print(
             "WASTE_DISABLE_RETRY:",
             attempt + 1,
-            get_value(result, "message", "")
+            last_error
         )
 
         if attempt + 1 < DISABLE_RETRY_ATTEMPTS:
@@ -312,21 +521,97 @@ def disable_waste_unit(waste_unit):
 
     raise RuntimeError(
         "WASTE_DISABLE_FAILED: "
-        + str(waste_unit.id)
+        + str(last_error)
     )
+
+
+def stop_waste_unit_if_safe(waste_unit):
+
+    if not waste_unit.is_enabled():
+        return True
+
+    status = waste_unit.status()
+
+    if status == "processing":
+
+        print(
+            "WASTE_STOP_DEFERRED_PROCESSING:",
+            waste_unit.id,
+            "BUFFER:",
+            get_input_buffer_count(waste_unit)
+        )
+
+        return False
+
+    return stop_waste_unit(waste_unit)
 
 
 def recover_waste_unit(waste_unit):
 
-    if not waste_unit.is_enabled():
-        return
-
-    print(
-        "WASTE_UNIT_RECOVERY:",
-        waste_unit.id
+    buffer_count, buffer_item_id = inspect_input_buffer(
+        waste_unit
     )
 
-    disable_waste_unit(waste_unit)
+    if buffer_count <= 0:
+
+        if not waste_unit.is_enabled():
+            return
+
+        if waste_unit.mode() != "items":
+            raise RuntimeError(
+                "WASTE_RECOVERY_MODE_MISMATCH: "
+                + str(waste_unit.mode())
+            )
+
+        print(
+            "WASTE_RECOVERY_WAITING_FOR_IDLE:",
+            waste_unit.id
+        )
+
+        try:
+            wait_until_empty(waste_unit)
+
+        finally:
+            stop_waste_unit_if_safe(waste_unit)
+
+        return
+
+    if buffer_item_id not in MONITORED_ITEMS:
+        raise RuntimeError(
+            "WASTE_RECOVERY_UNMONITORED_ITEM: "
+            + str(buffer_item_id)
+        )
+
+    if waste_unit.mode() != "items":
+        raise RuntimeError(
+            "WASTE_RECOVERY_MODE_MISMATCH: "
+            + str(waste_unit.mode())
+        )
+
+    print(
+        "WASTE_RECOVERY_BUFFER_FOUND:",
+        "ITEM:",
+        buffer_item_id,
+        "COUNT:",
+        buffer_count
+    )
+
+    try:
+
+        if not waste_unit.is_enabled():
+            start_waste_unit(waste_unit)
+
+        wait_until_empty(waste_unit)
+
+        print(
+            "WASTE_RECOVERY_COMPLETED:",
+            buffer_item_id,
+            buffer_count
+        )
+
+    finally:
+
+        stop_waste_unit_if_safe(waste_unit)
 
 
 def transfer_excess(
@@ -345,23 +630,32 @@ def transfer_excess(
             WASTE_ITEM_CAPACITY
         )
 
-        result = execute_transfer(
-            source_id,
+        result = request_command(
             waste_unit_id,
-            item_id,
-            batch,
-            None
+            "transfer",
+            timeout=TRANSFER_COMMAND_TIMEOUT,
+            source_id=source_id,
+            item_id=item_id,
+            quantity=batch,
+            properties=None
         )
 
-        status = get_value(result, "status")
+        transfer_result = result.get(
+            "transfer_result",
+            {}
+        )
 
-        if status != "completed":
+        if (
+            result.get("status") != "completed"
+            or not transfer_result.get("success")
+        ):
+
             raise RuntimeError(
                 "WASTE_TRANSFER_FAILED: "
-                + str(result)
+                + str(transfer_result)
             )
 
-        moved = get_value(result, "moved")
+        moved = transfer_result.get("moved")
 
         if moved != batch:
             raise RuntimeError(
@@ -379,19 +673,17 @@ def transfer_excess(
             remaining
         )
 
-        if remaining > 0:
+        waste_unit = get_component(
+            waste_unit_id
+        )
 
-            waste_unit = get_component(
-                waste_unit_id
+        if waste_unit is None:
+            raise RuntimeError(
+                "WASTE_UNIT_NOT_FOUND: "
+                + waste_unit_id
             )
 
-            if waste_unit is None:
-                raise RuntimeError(
-                    "WASTE_UNIT_NOT_FOUND: "
-                    + waste_unit_id
-                )
-
-            wait_until_empty(waste_unit)
+        wait_until_empty(waste_unit)
 
 
 def process_item(
@@ -470,40 +762,23 @@ def process_item(
             "WASTE_UNIT_ALREADY_ENABLED"
         )
 
-    waste_unit_id = waste_unit.id
+    buffer_count, buffer_item_id = inspect_input_buffer(
+        waste_unit
+    )
+
+    if buffer_count > 0:
+        raise RuntimeError(
+            "WASTE_BUFFER_NOT_EMPTY: "
+            + str(buffer_item_id)
+        )
 
     try:
 
-        buffer_count = get_input_buffer_count(
-            waste_unit
-        )
-
-        validate_input_buffer(
-            waste_unit,
-            item_id
-        )
-
-        current_mode = waste_unit.mode()
-
-        if buffer_count > 0:
-
-            if current_mode != "items":
-                raise RuntimeError(
-                    "WASTE_BUFFER_MODE_MISMATCH: "
-                    + str(current_mode)
-                )
-
-        elif current_mode != "items":
-
-            set_waste_mode(waste_unit)
-
-        enable_waste_unit(waste_unit)
-
-        wait_until_empty(waste_unit)
+        start_waste_unit(waste_unit)
 
         transfer_excess(
             storage["id"],
-            waste_unit_id,
+            waste_unit.id,
             item_id,
             excess
         )
@@ -518,7 +793,7 @@ def process_item(
 
     finally:
 
-        disable_waste_unit(waste_unit)
+        stop_waste_unit_if_safe(waste_unit)
 
 
 def run_once():

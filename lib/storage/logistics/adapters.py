@@ -1198,11 +1198,15 @@ class WasteDisposalDestinationAdapter:
         destination_id,
         item_id,
         quantity,
-        properties=None
+        properties=None,
+        local_input_slot=None
     ):
 
+        if local_input_slot is None:
+            return None, None
+
         return transfer_input(
-            destination.input,
+            local_input_slot,
             source.id,
             item_id,
             quantity,

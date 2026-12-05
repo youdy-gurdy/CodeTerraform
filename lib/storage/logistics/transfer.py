@@ -538,6 +538,19 @@ def execute_transfer(
             destination_id=destination_id
         )
 
+    if (
+        destination_type == "waste_disposal"
+        and local_input_slot is None
+    ):
+
+        return make_result(
+            False,
+            "local_input_required",
+            "Waste Disposal transfer requires the local Waste Disposal InputSlot",
+            source_id=source_id,
+            destination_id=destination_id
+        )
+
     source_error, source_details = validate_source_adapter(
         source_adapter,
         source,
@@ -611,7 +624,8 @@ def execute_transfer(
                 destination_id,
                 item_id,
                 quantity,
-                properties
+                properties,
+                local_input_slot=local_input_slot
             )
 
         else:
