@@ -1,5 +1,5 @@
 # ==========================================
-# CONSTRUCTION CONTROLLER v1.1
+# CONSTRUCTION CONTROLLER v1.2
 # Pioneer construction with global material sourcing and route recovery
 # ==========================================
 
@@ -52,12 +52,17 @@ def inspect_job_state(blueprint, blueprint_id):
 
 def run(
     pioneer,
-    outpost_id
+    outpost_id,
+    excluded_blueprint_ids=None
 ):
 
     print("=== CONSTRUCTION CONTROLLER V1.1 ===")
     print("Pioneer:", pioneer.id)
     print("Outpost:", outpost_id)
+
+    excluded_ids = set(
+        excluded_blueprint_ids or []
+    )
 
     outpost = get_component(outpost_id)
 
@@ -88,6 +93,20 @@ def run(
     jobs = collect_pending_jobs(
         blueprint
     )
+
+    if excluded_ids:
+
+        original_count = len(jobs)
+
+        jobs = [
+            job
+            for job in jobs
+            if job["id"] not in excluded_ids
+        ]
+
+        excluded_count = original_count - len(jobs)
+
+        print("Excluded blueprints:", excluded_count)
 
     if not jobs:
 
