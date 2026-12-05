@@ -1,6 +1,6 @@
 # ==========================================
-# CONSTRUCTION CONTROLLER v1.0
-# Pioneer construction with route, material and battery management
+# CONSTRUCTION CONTROLLER v1.1
+# Pioneer construction with global material sourcing and route recovery
 # ==========================================
 
 from .planner import (
@@ -55,7 +55,7 @@ def run(
     outpost_id
 ):
 
-    print("=== CONSTRUCTION CONTROLLER V1.0 ===")
+    print("=== CONSTRUCTION CONTROLLER V1.1 ===")
     print("Pioneer:", pioneer.id)
     print("Outpost:", outpost_id)
 
@@ -126,7 +126,9 @@ def run(
         batch_plan = plan_batch(
             pioneer,
             outpost_id,
-            route
+            route,
+            base_x,
+            base_y
         )
 
         if not batch_plan.get("success"):
@@ -141,6 +143,7 @@ def run(
         batch_jobs = batch_plan["jobs"]
 
         print("Batch jobs:", len(batch_jobs))
+        print("Material source stops:", batch_plan["source_count"])
         print("Cargo count:", batch_plan["cargo_count"])
         print("Cargo capacity:", batch_plan["cargo_capacity"])
         print("Planned loading:", batch_plan["planned_load"])

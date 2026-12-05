@@ -1,11 +1,13 @@
 # ==========================================
-# CONSTRUCTION MATERIALS v1.0
-# Cargo planning and Storage Manager transfers
+# CONSTRUCTION MATERIALS v1.1
+# Global inventory sourcing and route-aware cargo planning
 # ==========================================
 
-from storage.core.query import get_outpost_inventory_snapshot
+from storage.core.query import get_inventory_snapshot
 from storage.logistics.transfer import execute_transfer
 from storage.integrations.pioneer import get_pioneer_cargo
+
+from .planner import optimize_route
 
 
 def get_cargo_counts(pioneer):
@@ -50,49 +52,79 @@ def get_cargo_item_count(pioneer, item_id):
     return counts.get(item_id, 0)
 
 
-def get_warehouse_position(equipment):
-
-    position = equipment.get("position")
+def get_position(position):
 
     if position is None:
         return None, None
 
     if hasattr(position, "x") and hasattr(position, "y"):
-
         return position.x, position.y
 
     if isinstance(position, dict):
 
         if "x" in position and "y" in position:
-
             return position["x"], position["y"]
 
     if isinstance(position, (list, tuple)):
 
         if len(position) >= 2:
-
             return position[0], position[1]
 
     return None, None
 
 
-def get_warehouse_sources(outpost_id):
+def get_outpost_position(outpost_id):
 
-    snapshot = get_outpost_inventory_snapshot(
-        outpost_id
-    )
+    outpost = get_component(outpost_id)
+
+    if outpost is None:
+        return None, None
+
+    return get_position(outpost.coords())
+
+
+def get_unmodified_materials(stacks):
+
+    materials = {}
+
+    for stack in stacks:
+
+        if stack.get("properties") is not None:
+            continue
+
+        item_id = stack.get("item_id")
+        quantity = stack.get("count", 0)
+
+        if not item_id or quantity <= 0:
+            continue
+
+        materials[item_id] = (
+            materials.get(item_id, 0) + quantity
+        )
+
+    return materials
+
+
+def get_inventory_sources():
+
+    try:
+
+        snapshot = get_inventory_snapshot()
+
+    except Exception as error:
+
+        return None, "Inventory scan failed: " + str(error)
 
     if not isinstance(snapshot, dict):
-
         return None, "Invalid inventory snapshot"
 
     if not snapshot.get("success"):
-
         return None, "Inventory scan failed"
 
     if snapshot.get("errors"):
-
-        return None, "Inventory scan contains errors"
+        return None, "Inventory scan contains errors: " + str(
+            snapshot["errors"]
+        )
 
     sources = []
 
@@ -101,41 +133,74 @@ def get_warehouse_sources(outpost_id):
         if equipment.get("type") != "warehouse":
             continue
 
-        if equipment.get("outpost_id") != outpost_id:
-            continue
-
         source_id = equipment.get("id")
 
         if not source_id:
             continue
 
-        x, y = get_warehouse_position(equipment)
+        materials = get_unmodified_materials(
+            equipment.get("stacks", [])
+        )
 
-        if x is None or y is None:
+        if not materials:
             continue
 
-        materials = {}
+        x, y = get_position(
+            equipment.get("position")
+        )
 
-        for stack in equipment.get("stacks", []):
+        if x is None or y is None:
 
-            if stack.get("properties") is not None:
-                continue
-
-            item_id = stack.get("item_id")
-            quantity = stack.get("count", 0)
-
-            if not item_id or quantity <= 0:
-                continue
-
-            materials[item_id] = (
-                materials.get(item_id, 0) + quantity
+            return None, (
+                "Warehouse position unavailable: "
+                + source_id
             )
 
         sources.append({
             "id": source_id,
+            "type": "warehouse",
+            "outpost_id": equipment.get("outpost_id"),
             "x": x,
             "y": y,
             "materials": materials,
+        })
+
+    nocturna_stacks = snapshot.get("nocturna_stacks")
+
+    if nocturna_stacks is None:
+        return None, "Nocturna stack data unavailable"
+
+    nocturna_materials = get_unmodified_materials(
+        nocturna_stacks
+    )
+
+    if nocturna_materials:
+
+        home_outpost_id = snapshot.get(
+            "home_outpost_id"
+        )
+
+        if not home_outpost_id:
+            return None, "Nocturna home outpost is unavailable"
+
+        home_x, home_y = get_outpost_position(
+            home_outpost_id
+        )
+
+        if home_x is None or home_y is None:
+
+            return None, (
+                "Nocturna home position unavailable: "
+                + home_outpost_id
+            )
+
+        sources.append({
+            "id": "inventory",
+            "type": "inventory",
+            "outpost_id": home_outpost_id,
+            "x": home_x,
+            "y": home_y,
+            "materials": nocturna_materials,
         })
 
     return sources, None
@@ -159,6 +224,8 @@ def build_source_map(sources):
 
             source_map[item_id].append({
                 "id": source["id"],
+                "type": source["type"],
+                "outpost_id": source["outpost_id"],
                 "x": source["x"],
                 "y": source["y"],
                 "count": quantity,
@@ -185,7 +252,89 @@ def get_job_requirement(job):
     return item_id, quantity
 
 
-def plan_batch(pioneer, outpost_id, ordered_jobs):
+def get_distance(x1, y1, x2, y2):
+
+    dx = x2 - x1
+    dy = y2 - y1
+
+    return (dx * dx + dy * dy) ** 0.5
+
+
+def allocate_sources(
+    source_map,
+    missing_totals,
+    base_x,
+    base_y
+):
+
+    transfers_by_source = {}
+
+    for item_id, required in missing_totals.items():
+
+        remaining = required
+
+        candidates = list(
+            source_map.get(item_id, [])
+        )
+
+        candidates.sort(
+            key=lambda source: (
+                0 if source["id"] in transfers_by_source else 1,
+                get_distance(
+                    base_x,
+                    base_y,
+                    source["x"],
+                    source["y"]
+                ),
+            )
+        )
+
+        for source in candidates:
+
+            if remaining <= 0:
+                break
+
+            quantity = min(
+                remaining,
+                source["count"]
+            )
+
+            if quantity <= 0:
+                continue
+
+            source_id = source["id"]
+
+            if source_id not in transfers_by_source:
+
+                transfers_by_source[source_id] = {
+                    "id": source_id,
+                    "type": source["type"],
+                    "outpost_id": source["outpost_id"],
+                    "x": source["x"],
+                    "y": source["y"],
+                    "items": [],
+                }
+
+            transfers_by_source[source_id]["items"].append({
+                "item_id": item_id,
+                "quantity": quantity,
+            })
+
+            remaining -= quantity
+
+        if remaining > 0:
+            return None, "Source allocation incomplete: " + item_id
+
+    return list(transfers_by_source.values()), None
+
+
+def plan_batch(
+    pioneer,
+    outpost_id,
+    ordered_jobs,
+    base_x,
+    base_y
+):
 
     cargo_counts, cargo_error = get_cargo_counts(
         pioneer
@@ -216,9 +365,7 @@ def plan_batch(pioneer, outpost_id, ordered_jobs):
 
     free_capacity = cargo_capacity - cargo_count
 
-    sources, source_error = get_warehouse_sources(
-        outpost_id
-    )
+    sources, source_error = get_inventory_sources()
 
     if source_error is not None:
 
@@ -293,7 +440,7 @@ def plan_batch(pioneer, outpost_id, ordered_jobs):
         if source_available < missing:
 
             blocked_reason = (
-                "Insufficient warehouse stock: "
+                "Insufficient global stock: "
                 + item_id
             )
 
@@ -325,63 +472,57 @@ def plan_batch(pioneer, outpost_id, ordered_jobs):
             "transfers": [],
         }
 
-    transfers_by_source = {}
+    transfers, allocation_error = allocate_sources(
+        source_map,
+        missing_totals,
+        base_x,
+        base_y
+    )
 
-    for item_id, required in missing_totals.items():
+    if allocation_error is not None:
 
-        remaining = required
+        return {
+            "success": False,
+            "status": "source_allocation_failed",
+            "message": allocation_error,
+            "jobs": [],
+            "transfers": [],
+        }
 
-        for source in source_map.get(item_id, []):
+    if transfers:
 
-            if remaining <= 0:
-                break
+        transfers = optimize_route(
+            transfers,
+            base_x,
+            base_y
+        )
 
-            quantity = min(
-                remaining,
-                source["count"]
-            )
+        last_source = transfers[-1]
+        route_start_x = last_source["x"]
+        route_start_y = last_source["y"]
 
-            if quantity <= 0:
-                continue
+    else:
 
-            source_id = source["id"]
+        route_start_x = base_x
+        route_start_y = base_y
 
-            if source_id not in transfers_by_source:
-
-                transfers_by_source[source_id] = {
-                    "id": source_id,
-                    "x": source["x"],
-                    "y": source["y"],
-                    "items": [],
-                }
-
-            transfers_by_source[source_id]["items"].append({
-                "item_id": item_id,
-                "quantity": quantity,
-            })
-
-            remaining -= quantity
-
-        if remaining > 0:
-
-            return {
-                "success": False,
-                "status": "source_allocation_failed",
-                "message": "Warehouse allocation incomplete: " + item_id,
-                "jobs": [],
-                "transfers": [],
-            }
+    batch = optimize_route(
+        batch,
+        route_start_x,
+        route_start_y
+    )
 
     return {
         "success": True,
         "status": "ready",
         "message": "Construction batch planned",
         "jobs": batch,
-        "transfers": list(transfers_by_source.values()),
+        "transfers": transfers,
         "cargo_count": cargo_count,
         "cargo_capacity": cargo_capacity,
         "planned_load": total_to_load,
         "blocked_reason": blocked_reason,
+        "source_count": len(transfers),
     }
 
 
@@ -419,6 +560,13 @@ def load_batch(pioneer, batch_plan, travel_to_source):
         return False
 
     for source in batch_plan.get("transfers", []):
+
+        print(
+            "Traveling to material source:",
+            source["id"],
+            source["type"],
+            source["outpost_id"]
+        )
 
         if not travel_to_source(
             source["x"],
