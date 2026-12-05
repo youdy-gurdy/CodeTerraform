@@ -4,7 +4,6 @@
 # ==========================================
 
 from .planner import (
-    build_order,
     find_job,
     collect_pending_jobs,
     optimize_route,
@@ -53,15 +52,12 @@ def inspect_job_state(blueprint, blueprint_id):
 
 def run(
     pioneer,
-    outpost_id,
-    reference_x=0,
-    reference_y=0
+    outpost_id
 ):
 
     print("=== CONSTRUCTION CONTROLLER V1.0 ===")
     print("Pioneer:", pioneer.id)
     print("Outpost:", outpost_id)
-    print("Reference:", reference_x, reference_y)
 
     outpost = get_component(outpost_id)
 
@@ -90,8 +86,7 @@ def run(
     print("Base coordinates:", base_x, base_y)
 
     jobs = collect_pending_jobs(
-        blueprint,
-        build_order()
+        blueprint
     )
 
     if not jobs:
@@ -103,8 +98,8 @@ def run(
 
     route = optimize_route(
         jobs,
-        reference_x,
-        reference_y
+        base_x,
+        base_y
     )
 
     if not recover_battery(

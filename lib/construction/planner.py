@@ -4,25 +4,6 @@
 # ==========================================
 
 
-def build_order():
-
-    jobs = [
-        "thermal_cap_blueprint_1"
-    ]
-
-    for blueprint_number in range(14, 82):
-        jobs.append(
-            "pipe_blueprint_" + str(blueprint_number)
-        )
-
-    for blueprint_number in range(3, 71):
-        jobs.append(
-            "power_line_blueprint_" + str(blueprint_number)
-        )
-
-    return jobs
-
-
 def find_job(blueprint, blueprint_id):
 
     for job in blueprint.pending_constructions():
@@ -43,21 +24,11 @@ def find_job(blueprint, blueprint_id):
     return None, None
 
 
-def collect_pending_jobs(blueprint, blueprint_ids):
-
-    pending = {}
-
-    for job in blueprint.pending_constructions():
-        pending[job.id] = job
+def collect_pending_jobs(blueprint):
 
     result = []
 
-    for blueprint_id in blueprint_ids:
-
-        job = pending.get(blueprint_id)
-
-        if job is None:
-            continue
+    for job in blueprint.pending_constructions():
 
         result.append({
             "id": job.id,
