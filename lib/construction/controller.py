@@ -15,7 +15,10 @@ from .materials import (
     get_cargo_item_count,
 )
 
-from .navigation import stop
+from .navigation import (
+    stop,
+    return_to_base,
+)
 
 from .power import (
     recover_battery,
@@ -56,7 +59,7 @@ def run(
     excluded_blueprint_ids=None
 ):
 
-    print("=== CONSTRUCTION CONTROLLER V1.1 ===")
+    print("=== CONSTRUCTION CONTROLLER V1.2 ===")
     print("Pioneer:", pioneer.id)
     print("Outpost:", outpost_id)
 
@@ -111,6 +114,17 @@ def run(
     if not jobs:
 
         print("No pending construction jobs")
+
+        if not return_to_base(
+            pioneer,
+            base_x,
+            base_y
+        ):
+
+            print("Return to outpost failed")
+            return False
+
+        print("Pioneer returned to outpost")
         return True
 
     print("Pending construction jobs:", len(jobs))
@@ -328,5 +342,18 @@ def run(
     print("Executed:", executed_count)
     print("Skipped:", skipped_count)
     print("Batches:", batch_count)
+
+    print("Returning to outpost:", outpost_id)
+
+    if not return_to_base(
+        pioneer,
+        base_x,
+        base_y
+    ):
+
+        print("Construction completed, but return to outpost failed")
+        return False
+
+    print("Pioneer returned to outpost")
 
     return True
