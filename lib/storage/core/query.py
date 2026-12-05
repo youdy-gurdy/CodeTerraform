@@ -1,6 +1,6 @@
 # ==========================================
 # STORAGE MANAGER
-# INVENTORY QUERY API v1.1
+# INVENTORY QUERY API v1.2
 #
 # DESIGN:
 # - Provide read-only queries for global and outpost inventory.
@@ -35,6 +35,13 @@ def _get_nocturna_totals(data):
     )
 
 
+def _get_nocturna_stacks(data):
+
+    inventory = data.get("global_inventory") or {}
+
+    return inventory.get("stacks", [])
+
+
 def _build_snapshot(data):
 
     return {
@@ -43,6 +50,7 @@ def _build_snapshot(data):
         "outposts": data.get("outpost_totals", {}),
         "equipment": data.get("physical_equipment", []),
         "nocturna": _get_nocturna_totals(data),
+        "nocturna_stacks": _get_nocturna_stacks(data),
         "nocturna_count": data.get(
             "inventory_totals", {}
         ).get("count", 0),
