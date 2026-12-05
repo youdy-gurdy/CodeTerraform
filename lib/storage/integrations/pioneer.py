@@ -811,6 +811,7 @@ def find_destination(
                 "equipment_id": warehouse.get("id"),
                 "equipment_name": warehouse.get("name"),
                 "equipment_type": "warehouse",
+                "item_id": item_id,
                 "properties": stack.get("properties"),
                 "count": stack.get("count", 0),
                 "capacity": stack.get("capacity", 0),
