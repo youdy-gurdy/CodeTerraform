@@ -676,11 +676,104 @@ def pickup_from_outpost(
     )
 
 
+def find_empty_destination(
+    outpost_id,
+    item_id,
+    quantity,
+    pioneer_id,
+    properties,
+    warehouses
+):
+
+    candidates = [
+        warehouse
+        for warehouse in warehouses
+        if (
+            warehouse.get("empty_slots", 0) > 0
+            and warehouse.get("id")
+        )
+    ]
+
+    candidates.sort(
+        key=lambda warehouse: (
+            -warehouse.get("count", 0),
+            warehouse.get("id")
+        )
+    )
+
+    if not candidates:
+
+        return make_result(
+            False,
+            "destination_item_not_found",
+            "No existing item variant or empty Warehouse slot was found.",
+            outpost_id=outpost_id,
+            item_id=item_id,
+            properties=properties
+        )
+
+    checks = []
+
+    for warehouse in candidates:
+
+        result = preflight_transfer(
+            pioneer_id,
+            warehouse["id"],
+            item_id,
+            quantity,
+            properties
+        )
+
+        checks.append({
+            "equipment_id": warehouse["id"],
+            "equipment_name": warehouse.get("name"),
+            "result": result,
+        })
+
+        if result.get("success"):
+
+            return make_result(
+                True,
+                "ready",
+                "Empty Warehouse selected after capacity validation.",
+                outpost_id=outpost_id,
+                item_id=item_id,
+                properties=properties,
+                equipment_id=warehouse["id"],
+                equipment_name=warehouse.get("name"),
+                equipment_type="warehouse",
+                allocated=quantity,
+                unallocated=0,
+                existing_count=warehouse.get("count", 0),
+                available_space=warehouse.get("space", 0),
+                empty_slot_fallback=True,
+                checks=checks
+            )
+
+    last_result = checks[-1]["result"]
+
+    return make_result(
+        False,
+        last_result.get("status", "destination_capacity_insufficient"),
+        last_result.get(
+            "message",
+            "No empty Warehouse could accept the full quantity."
+        ),
+        outpost_id=outpost_id,
+        item_id=item_id,
+        properties=properties,
+        requested=quantity,
+        empty_slot_fallback=True,
+        checks=checks
+    )
+
+
 def find_destination(
     outpost_id,
     item_id,
     quantity,
-    properties=None
+    properties=None,
+    pioneer_id=DEFAULT_PIONEER_ID
 ):
 
     warehouses, error = get_outpost_warehouses(outpost_id)
@@ -724,6 +817,23 @@ def find_destination(
                 "slot_index": stack.get("slot_index"),
             })
 
+    item_stacks = [
+        entry
+        for entry in matching
+        if entry["count"] > 0
+    ]
+
+    if not item_stacks:
+
+        return find_empty_destination(
+            outpost_id,
+            item_id,
+            quantity,
+            pioneer_id,
+            properties,
+            warehouses
+        )
+
     resolved_properties, error = resolve_item_properties(
         matching,
         item_id,
@@ -731,10 +841,25 @@ def find_destination(
     )
 
     if error:
+
+        if (
+            properties is not None
+            and error.get("status") == "source_variant_not_found"
+        ):
+
+            return find_empty_destination(
+                outpost_id,
+                item_id,
+                quantity,
+                pioneer_id,
+                properties,
+                warehouses
+            )
+
         return make_result(
             False,
             "destination_item_not_found",
-            "No existing Warehouse contains this item variant. Empty Warehouses are not used.",
+            "No existing Warehouse contains this item variant.",
             outpost_id=outpost_id,
             item_id=item_id,
             properties=properties
@@ -882,7 +1007,8 @@ def preflight_pioneer_delivery(
         outpost_id,
         item_id,
         quantity,
-        properties
+        properties,
+        pioneer_id
     )
 
     if not destination.get("success"):
