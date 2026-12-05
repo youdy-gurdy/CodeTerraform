@@ -63,6 +63,7 @@ SMELTER_ITEMS = [
     "iron_ingot",
     "titanium_ingot",
     "glass",
+    "rare_earth_core",
 ]
 
 FABRICATOR_ITEMS = [
@@ -76,7 +77,7 @@ FABRICATOR_ITEMS = [
     #"lubricant",
     #"power_line_bridge",
     "power_line_segment",
-    "thermal_cap_kit",
+    #"thermal_cap_kit",
     #"water_pump",
 ]
 
@@ -116,8 +117,6 @@ active_requests = {}
 
 destination_retry_after = {}
 
-bootstrap_dispatched = set()
-
 manual_queue = []
 
 request_counter = 0
@@ -150,7 +149,7 @@ print(
 )
 
 print("FABRICATOR BYPRODUCT DELIVERY: WORKER MANAGED")
-print("BOOTSTRAP PRODUCTION: ONE BATCH")
+print("UNREGISTERED STORAGE: DESTINATION CAPACITY LIMITED")
 print("WORKER RECOVERY: ORPHAN AUTO-RECOVERY")
 print("ORPHAN WORKERS: DISPATCH BLOCKED")
 print("RESERVATION SYSTEM: DISABLED")
@@ -210,7 +209,6 @@ while True:
             update_targets(
                 equipment,
                 ACTIVE_PRODUCTION_ITEMS,
-                bootstrap_dispatched,
                 target_items,
                 START_THRESHOLD,
                 STOP_THRESHOLD
@@ -296,7 +294,6 @@ while True:
                             OUTPOST_ID,
                             COMMAND_PREFIX,
                             active_requests,
-                            bootstrap_dispatched,
                             destination_retry_after,
                             cycle,
                             DESTINATION_RETRY_DELAY,
@@ -357,7 +354,6 @@ while True:
                         ACTIVE_PRODUCTION_ITEMS,
                         target_items,
                         dispatched_items,
-                        bootstrap_dispatched,
                         destination_retry_after,
                         worker_status,
                         SMELTER_RECIPES,
@@ -378,7 +374,6 @@ while True:
                         OUTPOST_ID,
                         COMMAND_PREFIX,
                         active_requests,
-                        bootstrap_dispatched,
                         destination_retry_after,
                         cycle,
                         DESTINATION_RETRY_DELAY,
@@ -395,8 +390,7 @@ while True:
                 "WORKERS =", len(worker_status),
                 "TARGETS =", len(target_items),
                 "ACTIVE =", len(active_requests),
-                "MANUAL QUEUE =", len(manual_queue),
-                "BOOTSTRAP =", len(bootstrap_dispatched)
+                "MANUAL QUEUE =", len(manual_queue)
             )
 
             for order in manual_queue:

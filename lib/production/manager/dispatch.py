@@ -3,7 +3,7 @@
 # DISPATCH v1.3
 #
 # DESIGN:
-# - Select production tasks and dispatch validated requests.
+# - Select production tasks and dispatch validated production requests.
 # ==========================================
 
 from storage.core.destinations import get_destination
@@ -153,7 +153,6 @@ def calculate_batches(
     equipment,
     machine,
     worker_status,
-    bootstrap_dispatched,
     smelter_capacity,
     stop_threshold
 ):
@@ -172,8 +171,9 @@ def calculate_batches(
 
     if storage is None:
 
-        # Bootstrap production is limited to one batch.
-        batches_needed = 1
+        # No local storage record: machine and material limits apply.
+        # Destination capacity is checked immediately before dispatch.
+        batches_needed = None
 
     else:
 
@@ -209,7 +209,7 @@ def calculate_batches(
             batches_by_storage
         )
 
-    if batches_needed <= 0:
+    if batches_needed is not None and batches_needed <= 0:
         return 0
 
     available_machine_space = get_machine_input_capacity(
@@ -247,11 +247,18 @@ def calculate_batches(
     if batches_by_material is None:
         return 0
 
-    batches = min(
-        batches_needed,
-        batches_by_machine,
-        batches_by_material
-    )
+    if batches_needed is None:
+        batches = min(
+            batches_by_machine,
+            batches_by_material
+        )
+
+    else:
+        batches = min(
+            batches_needed,
+            batches_by_machine,
+            batches_by_material
+        )
 
     return max(0, int(batches))
 
@@ -279,7 +286,6 @@ def select_task(
     active_items,
     target_items,
     dispatched_items,
-    bootstrap_dispatched,
     destination_retry_after,
     worker_status,
     smelter_recipes,
@@ -326,10 +332,6 @@ def select_task(
         )
 
         if storage is None:
-
-            if item_id in bootstrap_dispatched:
-                continue
-
             fill = -1.0
 
         else:
@@ -353,7 +355,6 @@ def select_task(
             equipment,
             machine,
             worker_status,
-            bootstrap_dispatched,
             smelter_capacity,
             stop_threshold
         )
@@ -364,7 +365,6 @@ def select_task(
         candidates.append({
             "item": item_id,
             "fill": fill,
-            "bootstrap": storage is None,
             "recipe": recipe_data["recipe"],
             "recipe_data": recipe_data,
             "machine": machine,
@@ -505,7 +505,6 @@ def select_manual_task(
     return {
         "item": item_id,
         "fill": None,
-        "bootstrap": False,
         "recipe": recipe_data["recipe"],
         "recipe_data": recipe_data,
         "machine": machine,
@@ -609,7 +608,6 @@ def dispatch_task(
     outpost_id,
     command_prefix,
     active_requests,
-    bootstrap_dispatched,
     destination_retry_after,
     cycle,
     retry_delay,
@@ -741,7 +739,6 @@ def dispatch_task(
         "item": item_id,
         "count": batch_count,
         "expected_output": quantity,
-        "bootstrap": task.get("bootstrap", False),
         "destination_equipment": destination["equipment_id"],
         "pending_destination_check": False,
     }
@@ -750,9 +747,6 @@ def dispatch_task(
         request["order_id"] = task["order_id"]
 
     active_requests[machine_id] = request
-
-    if task.get("bootstrap", False):
-        bootstrap_dispatched.add(item_id)
 
     clear_destination_cooldown(
         item_id,
@@ -767,7 +761,6 @@ def dispatch_task(
         "TYPE =", task["machine"]["type"],
         "BATCHES =", batch_count,
         "OUTPUT =", quantity,
-        "BOOTSTRAP =", task.get("bootstrap", False),
         "MANUAL ORDER =", task.get("order_id"),
         "DESTINATION PREFLIGHT =", destination["equipment_id"]
     )

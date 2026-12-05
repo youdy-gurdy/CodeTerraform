@@ -171,7 +171,6 @@ def get_fill(item_id, equipment):
 def update_targets(
     equipment,
     active_items,
-    bootstrap_dispatched,
     target_items,
     start_threshold,
     stop_threshold
@@ -185,20 +184,13 @@ def update_targets(
         )
 
         if storage is None:
-
-            if item_id in bootstrap_dispatched:
-                target_items.discard(item_id)
-            else:
-                target_items.add(item_id)
-
+            target_items.add(item_id)
             continue
-
-        if item_id in bootstrap_dispatched:
-            bootstrap_dispatched.discard(item_id)
 
         capacity = storage.get("capacity", 0)
 
         if capacity <= 0:
+            target_items.discard(item_id)
             continue
 
         fill = storage.get("count", 0) / capacity
