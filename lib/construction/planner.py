@@ -1,6 +1,6 @@
 # ==========================================
 # CONSTRUCTION PLANNER v1.0
-# Construction job discovery and route optimization
+# Fast nearest-neighbor construction route planning
 # ==========================================
 
 
@@ -76,36 +76,49 @@ def route_length(route, reference_x, reference_y):
 
 def nearest_neighbor(jobs, reference_x, reference_y):
 
-    remaining = list(jobs)
+    count = len(jobs)
+
+    if count == 0:
+        return []
+
+    visited = [False] * count
     route = []
 
     current_x = reference_x
     current_y = reference_y
 
-    while remaining:
+    for _ in range(count):
 
-        nearest = None
+        nearest_index = -1
         nearest_distance = None
 
-        for job in remaining:
+        for index in range(count):
 
-            current_distance = distance(
-                current_x,
-                current_y,
-                job["x"],
-                job["y"]
-            )
+            if visited[index]:
+                continue
+
+            job = jobs[index]
+
+            dx = job["x"] - current_x
+            dy = job["y"] - current_y
+
+            current_distance = dx * dx + dy * dy
 
             if (
-                nearest is None
+                nearest_index == -1
                 or current_distance < nearest_distance
             ):
 
-                nearest = job
+                nearest_index = index
                 nearest_distance = current_distance
 
+        if nearest_index == -1:
+            break
+
+        nearest = jobs[nearest_index]
+
+        visited[nearest_index] = True
         route.append(nearest)
-        remaining.remove(nearest)
 
         current_x = nearest["x"]
         current_y = nearest["y"]
@@ -113,92 +126,10 @@ def nearest_neighbor(jobs, reference_x, reference_y):
     return route
 
 
-def improve_route_2opt(route, reference_x, reference_y):
-
-    route = list(route)
-
-    if len(route) < 3:
-        return route
-
-    improved = True
-
-    while improved:
-
-        improved = False
-
-        for i in range(len(route) - 1):
-
-            if i == 0:
-
-                previous_x = reference_x
-                previous_y = reference_y
-
-            else:
-
-                previous_x = route[i - 1]["x"]
-                previous_y = route[i - 1]["y"]
-
-            for j in range(i + 1, len(route)):
-
-                current_before = distance(
-                    previous_x,
-                    previous_y,
-                    route[i]["x"],
-                    route[i]["y"]
-                )
-
-                current_after = distance(
-                    previous_x,
-                    previous_y,
-                    route[j]["x"],
-                    route[j]["y"]
-                )
-
-                if j + 1 < len(route):
-
-                    next_x = route[j + 1]["x"]
-                    next_y = route[j + 1]["y"]
-
-                    current_before += distance(
-                        route[j]["x"],
-                        route[j]["y"],
-                        next_x,
-                        next_y
-                    )
-
-                    current_after += distance(
-                        route[i]["x"],
-                        route[i]["y"],
-                        next_x,
-                        next_y
-                    )
-
-                if current_after + 0.000001 < current_before:
-
-                    route[i:j + 1] = reversed(
-                        route[i:j + 1]
-                    )
-
-                    improved = True
-
-                    break
-
-            if improved:
-                break
-
-    return route
-
-
 def optimize_route(jobs, reference_x, reference_y):
 
-    initial_route = nearest_neighbor(
+    optimized_route = nearest_neighbor(
         jobs,
-        reference_x,
-        reference_y
-    )
-
-    optimized_route = improve_route_2opt(
-        initial_route,
         reference_x,
         reference_y
     )
