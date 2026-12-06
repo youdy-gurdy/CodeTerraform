@@ -1,11 +1,13 @@
 # ==========================================
-# PRODUCTION MANAGER v1.4
+# PRODUCTION MANAGER v1.5
 #
 # DESIGN:
 # - Manage production for one configured factory.
 # - Select tasks only when a machine becomes available
 #   or relevant inventory/order state changes.
 # - Keep worker monitoring independent from task selection.
+# - Fall back to automatic production when a manual order
+#   cannot currently be produced.
 # ==========================================
 
 from production.manager.inventory import (
@@ -237,7 +239,7 @@ def is_machine_available(machine):
     )
 
 
-print("=== PRODUCTION MANAGER v1.4 ===")
+print("=== PRODUCTION MANAGER v1.5 ===")
 print("FACTORY:", FACTORY_KEY)
 print("OUTPOST:", OUTPOST_ID)
 print("SMELTER ITEMS:", len(SMELTER_ITEMS))
@@ -470,93 +472,93 @@ while True:
                     continue
 
                 # ----------------------------------
-                # Manual orders have priority
+                # Manual orders have priority.
+                # If the manual order cannot currently
+                # be produced, fall through to automatic
+                # production instead of idling the machine.
                 # ----------------------------------
+
+                manual_task_dispatched = False
 
                 if manual_queue:
 
                     order = manual_queue[0]
 
                     if order["cancelled"]:
+
                         order["status"] = "cancelling"
-                        pending_machine_ids.discard(machine_id)
-                        continue
 
-                    manual_inventory = dict(inventory)
+                    else:
 
-                    manual_inventory["material_totals"] = dict(
-                        inventory.get("material_totals", {})
-                    )
+                        manual_inventory = dict(inventory)
 
-                    manual_inventory["smelter_recipes"] = (
-                        SMELTER_RECIPES
-                    )
-
-                    manual_inventory["fabricator_recipes"] = (
-                        FABRICATOR_RECIPES
-                    )
-
-                    reserved_output = {}
-
-                    for request in active_requests.values():
-
-                        if request.get("order_id") == order["order_id"]:
-
-                            item_id = request["item"]
-
-                            reserved_output[item_id] = (
-                                reserved_output.get(item_id, 0)
-                                + request["expected_output"]
-                            )
-
-                    task = select_manual_task(
-                        order,
-                        manual_inventory,
-                        equipment,
-                        machine,
-                        worker_status,
-                        SMELTER_CAPACITY,
-                        active_requests,
-                        reserved_output
-                    )
-
-                    if task is None:
-
-                        pending_machine_ids.discard(machine_id)
-                        continue
-
-                    success, request_counter = dispatch_task(
-                        task,
-                        comms,
-                        clock,
-                        OUTPOST_ID,
-                        COMMAND_PREFIX,
-                        active_requests,
-                        destination_retry_after,
-                        cycle,
-                        DESTINATION_RETRY_DELAY,
-                        request_counter
-                    )
-
-                    pending_machine_ids.discard(machine_id)
-
-                    if not success:
-                        continue
-
-                    quantity = (
-                        task["recipe_data"]["output_count"]
-                        * task["count"]
-                    )
-
-                    for material, required in task["recipe_data"]["inputs"].items():
-
-                        manual_inventory["material_totals"][material] = (
-                            manual_inventory["material_totals"].get(material, 0)
-                            - required * task["count"]
+                        manual_inventory["material_totals"] = dict(
+                            inventory.get("material_totals", {})
                         )
 
-                    order["status"] = "in_progress"
+                        manual_inventory["smelter_recipes"] = (
+                            SMELTER_RECIPES
+                        )
 
+                        manual_inventory["fabricator_recipes"] = (
+                            FABRICATOR_RECIPES
+                        )
+
+                        reserved_output = {}
+
+                        for request in active_requests.values():
+
+                            if request.get("order_id") == order["order_id"]:
+
+                                item_id = request["item"]
+
+                                reserved_output[item_id] = (
+                                    reserved_output.get(item_id, 0)
+                                    + request["expected_output"]
+                                )
+
+                        task = select_manual_task(
+                            order,
+                            manual_inventory,
+                            equipment,
+                            machine,
+                            worker_status,
+                            SMELTER_CAPACITY,
+                            active_requests,
+                            reserved_output
+                        )
+
+                        if task is not None:
+
+                            success, request_counter = dispatch_task(
+                                task,
+                                comms,
+                                clock,
+                                OUTPOST_ID,
+                                COMMAND_PREFIX,
+                                active_requests,
+                                destination_retry_after,
+                                cycle,
+                                DESTINATION_RETRY_DELAY,
+                                request_counter
+                            )
+
+                            if success:
+
+                                for material, required in task["recipe_data"]["inputs"].items():
+
+                                    manual_inventory["material_totals"][material] = (
+                                        manual_inventory["material_totals"].get(material, 0)
+                                        - required * task["count"]
+                                    )
+
+                                order["status"] = "in_progress"
+
+                                pending_machine_ids.discard(machine_id)
+
+                                manual_task_dispatched = True
+
+                if manual_task_dispatched:
                     continue
 
                 # ----------------------------------
