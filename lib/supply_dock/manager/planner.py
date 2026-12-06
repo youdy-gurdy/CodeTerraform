@@ -1,11 +1,11 @@
 # ==========================================
 # SUPPLY DOCK MANAGER
-# TRANSFER PLANNER v1.1
+# TRANSFER PLANNER v1.2
 #
 # DESIGN:
-# - Calculate required quantities after shipped and dock cargo.
-# - Allocate exact item variants across registered transfer sources.
-# - Reject plans when required stock is insufficient.
+# - Calculate remaining quantities after shipped and all dock cargo.
+# - Allocate exact item variants across local transfer sources.
+# - Build partial plans from local stock.
 # ==========================================
 
 from .inventory import (
@@ -22,21 +22,43 @@ def _get_value(obj, key, default=None):
     return getattr(obj, key, default)
 
 
-def build_transfer_plan(order, inventory, dock):
+def build_transfer_plan(
+    order,
+    inventory,
+    dock,
+    aggregate_dock_cargo=None
+):
     required = _get_value(order, "requires", {}) or {}
     shipped = _get_value(order, "shipped", {}) or {}
+
+    if aggregate_dock_cargo is None:
+        aggregate_dock_cargo = {}
+
+        for item_id in required:
+            aggregate_dock_cargo[item_id] = dock.count(item_id)
 
     sources = get_available_transfer_sources(inventory)
 
     plan = []
 
     for item_id, required_quantity in required.items():
-        dock_quantity = dock.count(item_id)
+
+        shipped_quantity = shipped.get(item_id, 0)
+        dock_quantity = aggregate_dock_cargo.get(item_id, 0)
+
+        if not isinstance(required_quantity, int):
+            continue
+
+        if not isinstance(shipped_quantity, int):
+            shipped_quantity = 0
+
+        if not isinstance(dock_quantity, int):
+            dock_quantity = 0
 
         remaining = max(
             0,
             required_quantity
-            - shipped.get(item_id, 0)
+            - shipped_quantity
             - dock_quantity
         )
 
@@ -75,11 +97,5 @@ def build_transfer_plan(order, inventory, dock):
                 })
 
                 remaining -= quantity
-
-        if remaining > 0:
-            print("INSUFFICIENT STOCK:", item_id)
-            print("MISSING:", remaining)
-
-            return None
 
     return plan

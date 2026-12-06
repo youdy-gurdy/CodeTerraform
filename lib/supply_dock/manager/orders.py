@@ -1,16 +1,17 @@
 # ==========================================
 # SUPPLY DOCK MANAGER
-# ORDER HANDLING v1.0
+# ORDER HANDLING v1.1
 #
 # DESIGN:
-# - Discover and prioritize available orders.
+# - Discover and prioritize globally available orders.
+# - Select orders independently of local inventory.
 # - Resolve order details and current status.
-# - Keep order selection independent of dock execution.
 # ==========================================
 
 def get_value(obj, key, default=None):
     if isinstance(obj, dict):
         return obj.get(key, default)
+
     return getattr(obj, key, default)
 
 
@@ -68,39 +69,27 @@ def find_order(orders_api, order_id):
     return None
 
 
-def select_order(orders_api, inventory, dock, priority_weekly,
-                 priority_campaign, build_transfer_plan):
+def select_order(
+    orders_api,
+    priority_weekly,
+    priority_campaign
+):
     candidates = collect_candidates(
         orders_api,
         priority_weekly,
         priority_campaign
     )
 
-    print("AVAILABLE CANDIDATES:", len(candidates))
-
     for entry in candidates:
         order = entry["order"]
-        order_id = get_order_id(order)
 
-        if not order_id:
+        if not get_order_id(order):
             continue
 
-        plan = build_transfer_plan(
-            order,
-            inventory,
-            dock
-        )
+        print("ORDER SELECTED:", get_order_id(order))
+        return order
 
-        if plan is None:
-            print("ORDER SKIPPED:", order_id)
-            continue
-
-        print("ORDER SELECTED:", order_id)
-        print("TRANSFER PLAN:", plan)
-
-        return order, plan
-
-    return None, None
+    return None
 
 
 def get_campaign_status(orders_api, order_id):
