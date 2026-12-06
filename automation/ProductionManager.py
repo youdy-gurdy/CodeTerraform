@@ -1,9 +1,8 @@
 # ==========================================
-# PRODUCTION MANAGER v1.2
+# PRODUCTION MANAGER v1.3
 #
 # DESIGN:
-# - Coordinate production across smelters and fabricators.
-# - Load unlocked recipes through the recipe manager.
+# - Manage production for one configured factory.
 # - Recover worker state and dispatch validated production tasks.
 # ==========================================
 
@@ -39,12 +38,9 @@ from production.manager.controller import (
 from production.manager.recipes import load_recipes
 
 
-OUTPOST_ID = "outpost_4"
+# Change this value for each Production Manager.
+FACTORY_KEY = "outpost_6"
 
-COMMAND_PREFIX = "production.command."
-RESULT_CHANNEL = "production.result"
-STATUS_CHANNEL = "production.status"
-MANUAL_CHANNEL = "production.manual"
 
 POLL_INTERVAL = 1
 HEARTBEAT_TIMEOUT = 30
@@ -59,31 +55,54 @@ DESTINATION_RETRY_DELAY = 60
 LOG_STATUS_INTERVAL = 10
 
 
-SMELTER_ITEMS = [
-    "iron_ingot",
-    "titanium_ingot",
-    "glass",
-    "rare_earth_core",
-]
+notebook = get_component("notebook")
 
-FABRICATOR_ITEMS = [
-    "battery_cell",
-    "circuit_panel",
-    #"fertilizer",
-    "gas_pipe_bridge",
-    "gas_pipe_segment",
-    #"liquid_pipe_bridge",
-    "liquid_pipe_segment",
-    #"lubricant",
-    #"power_line_bridge",
-    "power_line_segment",
-    #"thermal_cap_kit",
-    #"water_pump",
-]
+if notebook is None:
+    raise RuntimeError("Data Archive unavailable")
+
+factory_config = notebook.get("production.factories", {})
+
+if not isinstance(factory_config, dict):
+    raise RuntimeError("Invalid factory configuration")
+
+factory = factory_config.get(FACTORY_KEY)
+
+if not isinstance(factory, dict):
+    raise RuntimeError(
+        "Factory configuration not found: " + FACTORY_KEY
+    )
+
+
+OUTPOST_ID = factory.get("outpost_id")
+
+if not isinstance(OUTPOST_ID, str) or not OUTPOST_ID:
+    raise RuntimeError(
+        "Invalid outpost ID for factory: " + FACTORY_KEY
+    )
+
+SMELTER_ITEMS = factory.get("smelter_items", [])
+FABRICATOR_ITEMS = factory.get("fabricator_items", [])
+
+if not isinstance(SMELTER_ITEMS, list):
+    raise RuntimeError("Invalid smelter_items configuration")
+
+if not isinstance(FABRICATOR_ITEMS, list):
+    raise RuntimeError("Invalid fabricator_items configuration")
+
+for item_id in SMELTER_ITEMS + FABRICATOR_ITEMS:
+    if not isinstance(item_id, str) or not item_id:
+        raise RuntimeError("Invalid production item configuration")
+
 
 ACTIVE_PRODUCTION_ITEMS = (
     SMELTER_ITEMS + FABRICATOR_ITEMS
 )
+
+
+COMMAND_PREFIX = "production.command."
+RESULT_CHANNEL = "production.result." + OUTPOST_ID
+STATUS_CHANNEL = "production.status." + OUTPOST_ID
+MANUAL_CHANNEL = "production.manual." + OUTPOST_ID
 
 
 recipes = load_recipes()
@@ -124,11 +143,14 @@ order_counter = 0
 cycle = 0
 
 
-print("=== PRODUCTION MANAGER v1.2 ===")
+print("=== PRODUCTION MANAGER v1.3 ===")
+print("FACTORY:", FACTORY_KEY)
 print("OUTPOST:", OUTPOST_ID)
-print("SMELTER: ENABLED")
-print("FABRICATOR: ENABLED")
-print("RECIPE SOURCE: LIVE MACHINE API")
+print("SMELTER ITEMS:", len(SMELTER_ITEMS))
+print("FABRICATOR ITEMS:", len(FABRICATOR_ITEMS))
+print("STATUS CHANNEL:", STATUS_CHANNEL)
+print("RESULT CHANNEL:", RESULT_CHANNEL)
+print("MANUAL CHANNEL:", MANUAL_CHANNEL)
 
 print(
     "SMELTER RECIPE SOURCE:",
@@ -147,15 +169,6 @@ print(
     "RECIPES:",
     len(FABRICATOR_RECIPES)
 )
-
-print("FABRICATOR BYPRODUCT DELIVERY: WORKER MANAGED")
-print("UNREGISTERED STORAGE: DESTINATION CAPACITY LIMITED")
-print("WORKER RECOVERY: ORPHAN AUTO-RECOVERY")
-print("ORPHAN WORKERS: DISPATCH BLOCKED")
-print("RESERVATION SYSTEM: DISABLED")
-print("OUTPUT DESTINATION PREFLIGHT: ENABLED")
-print("MANUAL PRODUCTION: ENABLED")
-print("INVENTORY SCOPE:", OUTPOST_ID)
 
 
 while True:
@@ -387,6 +400,7 @@ while True:
 
             print(
                 "MANAGER STATUS:",
+                "FACTORY =", FACTORY_KEY,
                 "WORKERS =", len(worker_status),
                 "TARGETS =", len(target_items),
                 "ACTIVE =", len(active_requests),

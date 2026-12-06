@@ -1,10 +1,10 @@
 # ==========================================
 # PRODUCTION
-# PRODUCTION CONTROLLER v1.2
+# PRODUCTION CONTROLLER v1.3
 #
 # DESIGN:
 # - Manage the common production lifecycle.
-# - Delegate machine-specific operations to adapters.
+# - Route status and result messages to the assigned outpost manager.
 # - Automatically adopt and clear orphaned machine state.
 # ==========================================
 
@@ -45,8 +45,12 @@ class ProductionController:
         self.command_channel = (
             "production.command." + self.machine_id
         )
-        self.result_channel = "production.result"
-        self.status_channel = "production.status"
+        self.result_channel = (
+            "production.result." + self.outpost_id
+        )
+        self.status_channel = (
+            "production.status." + self.outpost_id
+        )
 
         self.poll_interval = poll_interval
         self.status_interval = status_interval
@@ -852,10 +856,12 @@ class ProductionController:
 
     def startup(self):
 
-        print("=== PRODUCTION CONTROLLER v1.2 ===")
+        print("=== PRODUCTION CONTROLLER v1.3 ===")
         print("MACHINE:", self.machine_id)
         print("OUTPOST:", self.outpost_id)
         print("COMMAND CHANNEL:", self.command_channel)
+        print("STATUS CHANNEL:", self.status_channel)
+        print("RESULT CHANNEL:", self.result_channel)
         print("POLL INTERVAL:", self.poll_interval)
         print(
             "STATUS INTERVAL:",
@@ -863,15 +869,7 @@ class ProductionController:
             "CYCLES"
         )
         print("MODE: RESERVATION-FREE PRODUCTION")
-        print("SHARED INPUT LOADER: ENABLED")
-        print("SHARED SLOT UTILS: ENABLED")
-        print("SHARED COMMUNICATION: ENABLED")
-        print("SHARED RECIPE UTILS: ENABLED")
-        print("SHARED DELIVERY: ENABLED")
         print("ORPHAN MANAGEMENT: ENABLED")
-        print("AUTOMATIC ORPHAN DELIVERY: ENABLED")
-        print("FLUID-AWARE ORPHAN RECOVERY: ENABLED")
-        print("RECOVERY COMMANDS: DISABLED")
         print(
             "BUSY TRANSFER RETRY:",
             self.busy_retry_cycles,

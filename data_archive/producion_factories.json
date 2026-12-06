@@ -1,0 +1,97 @@
+{
+    "outpost_6": {
+      "name": "Infrastructure Factory",
+      "outpost_id": "outpost_6",
+      "smelter_items": [
+        "cobalt_ingot",
+        "glass",
+        "iron_ingot",
+        "lead_ingot",
+        "titanium_ingot"
+      ],
+      "fabricator_items": [
+        "gas_pipe_segment",
+        "liquid_pipe_segment",
+        "power_line_segment",
+        "gas_pipe_bridge",
+        "liquid_pipe_bridge",
+        "power_line_bridge",
+        "pressure_valve",
+        "machine_frame",
+        "circuit_panel",
+        "control_unit",
+        "battery_cell",
+        "lead_plate"
+      ],
+      "fabricator_byproduct_items": [],
+      "fabricator_on_demand_items": [
+        "water_pump",
+        "oil_pump",
+        "thermal_cap_kit",
+        "exotic_gas_cap_kit",
+        "exotic_spring_tap_kit",
+        "garbage_disposal_kit",
+        "smelter_pack_mk2",
+        "fabricator_pack_mk2",
+        "oil_pump_pack_mk2",
+        "oxygen_upgrade_pack_mk4",
+        "heat_upgrade_pack_mk4",
+        "pressure_upgrade_pack_mk4",
+        "lead_cask",
+        "shield_plating",
+        "lightning_rod_kit"
+      ]
+    },
+    "outpost_7": {
+      "name": "Advanced Manufacturing",
+      "outpost_id": "outpost_7",
+      "smelter_items": [
+        "cobalt_ingot",
+        "glass",
+        "iron_ingot",
+        "rare_earth_core",
+        "neutronium_bar",
+        "titanium_ingot"
+      ],
+      "fabricator_items": [
+        "gas_pipe_segment",
+        "liquid_pipe_segment",
+        "pressure_valve",
+        "machine_frame",
+        "circuit_panel",
+        "control_unit",
+        "battery_cell",
+        "turbine_rotor",
+        "tank_lining",
+        "lubricant",
+        "rubber"
+      ],
+      "fabricator_byproduct_items": [
+        "tar"
+      ],
+      "fabricator_on_demand_items": [
+        "smelter_pack_mk3",
+        "fabricator_pack_mk3",
+        "mining_drill_kit",
+        "mining_drill_industrial_kit",
+        "mining_drill_heavy_kit",
+        "drone_station_kit",
+        "drone_station_kit_medium",
+        "drone_station_kit_large",
+        "drone_service_station_kit",
+        "drone_small",
+        "drone_medium",
+        "drone_large",
+        "electric_thruster",
+        "heli_thruster",
+        "cargo_pod_small",
+        "cargo_pod_medium",
+        "cargo_pod_large",
+        "battery_pack",
+        "oil_tank_small",
+        "oil_tank_medium",
+        "oil_tank_large",
+        "neutron_capacitor"
+      ]
+    }
+  }
