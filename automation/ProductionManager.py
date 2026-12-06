@@ -1,14 +1,17 @@
 # ==========================================
-# PRODUCTION MANAGER v1.3
+# PRODUCTION MANAGER v1.4
 #
 # DESIGN:
 # - Manage production for one configured factory.
-# - Recover worker state and dispatch validated production tasks.
+# - Select tasks only when a machine becomes available
+#   or relevant inventory/order state changes.
+# - Keep worker monitoring independent from task selection.
 # ==========================================
 
 from production.manager.inventory import (
     get_inventory,
     update_targets,
+    get_item_storage,
 )
 
 from production.manager.workers import (
@@ -138,12 +141,103 @@ destination_retry_after = {}
 
 manual_queue = []
 
+pending_machine_ids = set()
+previous_machine_availability = {}
+
+last_inventory_signature = None
+last_manual_signature = None
+
 request_counter = 0
 order_counter = 0
 cycle = 0
 
 
-print("=== PRODUCTION MANAGER v1.3 ===")
+def get_inventory_signature(inventory):
+
+    material_totals = inventory.get(
+        "material_totals",
+        {}
+    )
+
+    equipment = inventory.get(
+        "equipment",
+        []
+    )
+
+    materials = tuple(
+        sorted(
+            [
+                (str(item_id), count)
+                for item_id, count in material_totals.items()
+            ],
+            key=lambda entry: entry[0]
+        )
+    )
+
+    equipment_state = []
+
+    for entry in equipment:
+
+        equipment_id = entry.get("id")
+
+        for stack in entry.get("stacks", []):
+
+            equipment_state.append((
+                str(equipment_id),
+                str(stack.get("item_id")),
+                stack.get("count", 0),
+                stack.get("capacity", 0),
+            ))
+
+    equipment_state.sort(
+        key=lambda entry: (
+            entry[0],
+            entry[1]
+        )
+    )
+
+    return (
+        materials,
+        tuple(equipment_state)
+    )
+
+
+def get_manual_signature(manual_queue):
+
+    signature = []
+
+    for order in manual_queue:
+
+        signature.append((
+            order.get("order_id"),
+            order.get("item"),
+            order.get("cancelled"),
+            order.get("status"),
+            order.get("planned_quantity"),
+            order.get("delivered_quantity"),
+        ))
+
+    return tuple(signature)
+
+
+def is_machine_available(machine):
+
+    machine_id = machine["id"]
+    machine_type = machine["type"]
+
+    return (
+        find_available_machine(
+            machine_type,
+            [machine],
+            active_requests,
+            worker_status,
+            is_worker_available
+        )
+        is not None
+    )
+
+
+print("=== PRODUCTION MANAGER v1.4 ===")
 print("FACTORY:", FACTORY_KEY)
 print("OUTPOST:", OUTPOST_ID)
 print("SMELTER ITEMS:", len(SMELTER_ITEMS))
@@ -177,6 +271,10 @@ while True:
 
     try:
 
+        # ----------------------------------
+        # 1. Worker monitoring
+        # ----------------------------------
+
         update_workers(
             comms,
             STATUS_CHANNEL,
@@ -184,6 +282,10 @@ while True:
             cycle,
             HEARTBEAT_TIMEOUT
         )
+
+        # ----------------------------------
+        # 2. Process production results
+        # ----------------------------------
 
         process_results(
             comms,
@@ -194,6 +296,10 @@ while True:
             receive_messages,
             manual_queue
         )
+
+        # ----------------------------------
+        # 3. Process manual orders
+        # ----------------------------------
 
         order_counter = process_manual_orders(
             comms,
@@ -210,6 +316,20 @@ while True:
             active_requests
         )
 
+        manual_signature = get_manual_signature(
+            manual_queue
+        )
+
+        manual_changed = (
+            manual_signature != last_manual_signature
+        )
+
+        last_manual_signature = manual_signature
+
+        # ----------------------------------
+        # 4. Read inventory
+        # ----------------------------------
+
         inventory = get_inventory(OUTPOST_ID)
 
         if inventory is not None:
@@ -219,6 +339,20 @@ while True:
                 []
             )
 
+            inventory_signature = get_inventory_signature(
+                inventory
+            )
+
+            inventory_changed = (
+                inventory_signature != last_inventory_signature
+            )
+
+            last_inventory_signature = inventory_signature
+
+            # ----------------------------------
+            # 5. Update production targets
+            # ----------------------------------
+
             update_targets(
                 equipment,
                 ACTIVE_PRODUCTION_ITEMS,
@@ -227,27 +361,139 @@ while True:
                 STOP_THRESHOLD
             )
 
+            # ----------------------------------
+            # 6. Discover available machines
+            # ----------------------------------
+
             machines = get_equipment(
                 outpost,
                 worker_status,
                 get_component
             )
 
+            available_machine_ids = set()
+
+            for machine in machines:
+
+                machine_id = machine["id"]
+
+                available = is_machine_available(
+                    machine
+                )
+
+                available_machine_ids.add(machine_id)
+
+                was_available = previous_machine_availability.get(
+                    machine_id,
+                    False
+                )
+
+                # A newly available machine needs a task decision.
+                if available and not was_available:
+                    pending_machine_ids.add(machine_id)
+
+                previous_machine_availability[machine_id] = (
+                    available
+                )
+
+            # Remove machines that are no longer managed.
+            for machine_id in list(previous_machine_availability.keys()):
+
+                if machine_id not in available_machine_ids:
+
+                    del previous_machine_availability[machine_id]
+                    pending_machine_ids.discard(machine_id)
+
+            # Inventory changes can make previously impossible
+            # production tasks possible.
+            if inventory_changed:
+
+                for machine in machines:
+
+                    if is_machine_available(machine):
+                        pending_machine_ids.add(
+                            machine["id"]
+                        )
+
+            # Manual order changes require reevaluation.
+            if manual_changed:
+
+                for machine in machines:
+
+                    if is_machine_available(machine):
+                        pending_machine_ids.add(
+                            machine["id"]
+                        )
+
+            # Retry destination failures after their cooldown.
+            cooldown_ready = False
+
+            for retry_cycle in destination_retry_after.values():
+
+                if cycle >= retry_cycle:
+                    cooldown_ready = True
+                    break
+
+            if cooldown_ready:
+
+                for machine in machines:
+
+                    if is_machine_available(machine):
+                        pending_machine_ids.add(
+                            machine["id"]
+                        )
+
+            # ----------------------------------
+            # 7. Prepare dispatched item list
+            # ----------------------------------
+
             dispatched_items = set()
 
             for request in active_requests.values():
                 dispatched_items.add(request["item"])
 
-            if manual_queue:
+            # ----------------------------------
+            # 8. Select tasks only for pending
+            #    available machines
+            # ----------------------------------
 
-                order = manual_queue[0]
+            for machine in machines:
 
-                if not order["cancelled"]:
+                machine_id = machine["id"]
+                machine_type = machine["type"]
+
+                if machine_id not in pending_machine_ids:
+                    continue
+
+                if not is_machine_available(machine):
+                    pending_machine_ids.discard(machine_id)
+                    continue
+
+                # ----------------------------------
+                # Manual orders have priority
+                # ----------------------------------
+
+                if manual_queue:
+
+                    order = manual_queue[0]
+
+                    if order["cancelled"]:
+                        order["status"] = "cancelling"
+                        pending_machine_ids.discard(machine_id)
+                        continue
 
                     manual_inventory = dict(inventory)
 
                     manual_inventory["material_totals"] = dict(
                         inventory.get("material_totals", {})
+                    )
+
+                    manual_inventory["smelter_recipes"] = (
+                        SMELTER_RECIPES
+                    )
+
+                    manual_inventory["fabricator_recipes"] = (
+                        FABRICATOR_RECIPES
                     )
 
                     reserved_output = {}
@@ -263,121 +509,20 @@ while True:
                                 + request["expected_output"]
                             )
 
-                    for machine in machines:
-
-                        machine_id = machine["id"]
-                        machine_type = machine["type"]
-
-                        if machine_id in active_requests:
-                            continue
-
-                        available = find_available_machine(
-                            machine_type,
-                            [machine],
-                            active_requests,
-                            worker_status,
-                            is_worker_available
-                        )
-
-                        if available is None:
-                            continue
-
-                        task_inventory = dict(manual_inventory)
-                        task_inventory["smelter_recipes"] = SMELTER_RECIPES
-                        task_inventory["fabricator_recipes"] = FABRICATOR_RECIPES
-
-                        task = select_manual_task(
-                            order,
-                            task_inventory,
-                            equipment,
-                            machine,
-                            worker_status,
-                            SMELTER_CAPACITY,
-                            active_requests,
-                            reserved_output
-                        )
-
-                        if task is None:
-                            continue
-
-                        success, request_counter = dispatch_task(
-                            task,
-                            comms,
-                            clock,
-                            OUTPOST_ID,
-                            COMMAND_PREFIX,
-                            active_requests,
-                            destination_retry_after,
-                            cycle,
-                            DESTINATION_RETRY_DELAY,
-                            request_counter
-                        )
-
-                        if not success:
-                            continue
-
-                        quantity = (
-                            task["recipe_data"]["output_count"]
-                            * task["count"]
-                        )
-
-                        reserved_output[task["item"]] = (
-                            reserved_output.get(task["item"], 0)
-                            + quantity
-                        )
-
-                        for material, required in task["recipe_data"]["inputs"].items():
-
-                            manual_inventory["material_totals"][material] = (
-                                manual_inventory["material_totals"].get(material, 0)
-                                - required * task["count"]
-                            )
-
-                        order["status"] = "in_progress"
-
-                else:
-
-                    order["status"] = "cancelling"
-
-            else:
-
-                for machine in machines:
-
-                    machine_id = machine["id"]
-                    machine_type = machine["type"]
-
-                    if machine_id in active_requests:
-                        continue
-
-                    available = find_available_machine(
-                        machine_type,
-                        [machine],
-                        active_requests,
-                        worker_status,
-                        is_worker_available
-                    )
-
-                    if available is None:
-                        continue
-
-                    task = select_task(
-                        inventory,
+                    task = select_manual_task(
+                        order,
+                        manual_inventory,
                         equipment,
                         machine,
-                        ACTIVE_PRODUCTION_ITEMS,
-                        target_items,
-                        dispatched_items,
-                        destination_retry_after,
                         worker_status,
-                        SMELTER_RECIPES,
-                        FABRICATOR_RECIPES,
-                        cycle,
                         SMELTER_CAPACITY,
-                        START_THRESHOLD,
-                        STOP_THRESHOLD
+                        active_requests,
+                        reserved_output
                     )
 
                     if task is None:
+
+                        pending_machine_ids.discard(machine_id)
                         continue
 
                     success, request_counter = dispatch_task(
@@ -393,8 +538,74 @@ while True:
                         request_counter
                     )
 
-                    if success:
-                        dispatched_items.add(task["item"])
+                    pending_machine_ids.discard(machine_id)
+
+                    if not success:
+                        continue
+
+                    quantity = (
+                        task["recipe_data"]["output_count"]
+                        * task["count"]
+                    )
+
+                    for material, required in task["recipe_data"]["inputs"].items():
+
+                        manual_inventory["material_totals"][material] = (
+                            manual_inventory["material_totals"].get(material, 0)
+                            - required * task["count"]
+                        )
+
+                    order["status"] = "in_progress"
+
+                    continue
+
+                # ----------------------------------
+                # Automatic production
+                # ----------------------------------
+
+                task = select_task(
+                    inventory,
+                    equipment,
+                    machine,
+                    ACTIVE_PRODUCTION_ITEMS,
+                    target_items,
+                    dispatched_items,
+                    destination_retry_after,
+                    worker_status,
+                    SMELTER_RECIPES,
+                    FABRICATOR_RECIPES,
+                    cycle,
+                    SMELTER_CAPACITY,
+                    START_THRESHOLD,
+                    STOP_THRESHOLD
+                )
+
+                if task is None:
+
+                    pending_machine_ids.discard(machine_id)
+                    continue
+
+                success, request_counter = dispatch_task(
+                    task,
+                    comms,
+                    clock,
+                    OUTPOST_ID,
+                    COMMAND_PREFIX,
+                    active_requests,
+                    destination_retry_after,
+                    cycle,
+                    DESTINATION_RETRY_DELAY,
+                    request_counter
+                )
+
+                pending_machine_ids.discard(machine_id)
+
+                if success:
+                    dispatched_items.add(task["item"])
+
+        # ----------------------------------
+        # 9. Status logging
+        # ----------------------------------
 
         if cycle % LOG_STATUS_INTERVAL == 0:
 
@@ -404,6 +615,7 @@ while True:
                 "WORKERS =", len(worker_status),
                 "TARGETS =", len(target_items),
                 "ACTIVE =", len(active_requests),
+                "PENDING MACHINES =", len(pending_machine_ids),
                 "MANUAL QUEUE =", len(manual_queue)
             )
 
