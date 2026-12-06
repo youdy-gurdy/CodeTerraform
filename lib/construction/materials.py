@@ -1,6 +1,6 @@
 # ==========================================
-# CONSTRUCTION MATERIALS v1.1
-# Global inventory sourcing and route-aware cargo planning
+# CONSTRUCTION MATERIALS v1.2
+# Global inventory sourcing with unavailable-job skipping
 # ==========================================
 
 from storage.core.query import get_inventory_snapshot
@@ -348,6 +348,7 @@ def plan_batch(
             "message": cargo_error,
             "jobs": [],
             "transfers": [],
+            "skipped_jobs": [],
         }
 
     cargo_count = pioneer.cargo.count()
@@ -361,6 +362,7 @@ def plan_batch(
             "message": "Cargo count exceeds capacity",
             "jobs": [],
             "transfers": [],
+            "skipped_jobs": [],
         }
 
     free_capacity = cargo_capacity - cargo_count
@@ -375,6 +377,7 @@ def plan_batch(
             "message": source_error,
             "jobs": [],
             "transfers": [],
+            "skipped_jobs": [],
         }
 
     source_map = build_source_map(sources)
@@ -392,6 +395,7 @@ def plan_batch(
     missing_totals = {}
 
     batch = []
+    skipped_jobs = []
     total_to_load = 0
     blocked_reason = None
 
@@ -423,15 +427,6 @@ def plan_batch(
             required_count - current
         )
 
-        if total_to_load + missing > free_capacity:
-
-            blocked_reason = (
-                "Cargo capacity cannot fit the next construction: "
-                + job["id"]
-            )
-
-            break
-
         source_available = available.get(
             item_id,
             0
@@ -439,9 +434,20 @@ def plan_batch(
 
         if source_available < missing:
 
+            skipped_jobs.append({
+                "id": job["id"],
+                "item_id": item_id,
+                "required": missing,
+                "available": source_available,
+            })
+
+            continue
+
+        if total_to_load + missing > free_capacity:
+
             blocked_reason = (
-                "Insufficient global stock: "
-                + item_id
+                "Cargo capacity cannot fit the next construction: "
+                + job["id"]
             )
 
             break
@@ -464,12 +470,29 @@ def plan_batch(
 
     if not batch:
 
+        if skipped_jobs:
+
+            return {
+                "success": True,
+                "status": "jobs_skipped",
+                "message": "Unavailable-material jobs skipped",
+                "jobs": [],
+                "transfers": [],
+                "skipped_jobs": skipped_jobs,
+                "cargo_count": cargo_count,
+                "cargo_capacity": cargo_capacity,
+                "planned_load": 0,
+                "blocked_reason": blocked_reason,
+                "source_count": 0,
+            }
+
         return {
             "success": False,
             "status": "batch_blocked",
             "message": blocked_reason or "No construction can be loaded",
             "jobs": [],
             "transfers": [],
+            "skipped_jobs": [],
         }
 
     transfers, allocation_error = allocate_sources(
@@ -487,6 +510,7 @@ def plan_batch(
             "message": allocation_error,
             "jobs": [],
             "transfers": [],
+            "skipped_jobs": skipped_jobs,
         }
 
     if transfers:
@@ -518,6 +542,7 @@ def plan_batch(
         "message": "Construction batch planned",
         "jobs": batch,
         "transfers": transfers,
+        "skipped_jobs": skipped_jobs,
         "cargo_count": cargo_count,
         "cargo_capacity": cargo_capacity,
         "planned_load": total_to_load,

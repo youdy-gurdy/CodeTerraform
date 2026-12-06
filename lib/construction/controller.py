@@ -1,6 +1,6 @@
 # ==========================================
 # CONSTRUCTION CONTROLLER v1.2
-# Pioneer construction with global material sourcing and route recovery
+# Pioneer construction with unavailable-material job skipping
 # ==========================================
 
 from .planner import (
@@ -59,7 +59,7 @@ def run(
     excluded_blueprint_ids=None
 ):
 
-    print("=== CONSTRUCTION CONTROLLER V1.2 ===")
+    print("=== CONSTRUCTION CONTROLLER V1.3 ===")
     print("Pioneer:", pioneer.id)
     print("Outpost:", outpost_id)
 
@@ -174,8 +174,46 @@ def run(
             return False
 
         batch_jobs = batch_plan["jobs"]
+        skipped_jobs = batch_plan.get("skipped_jobs", [])
+
+        processed_ids = []
+
+        for skipped_job in skipped_jobs:
+
+            blueprint_id = skipped_job["id"]
+
+            print(
+                "Skipping unavailable material:",
+                blueprint_id,
+                skipped_job["item_id"],
+                "Required:",
+                skipped_job["required"],
+                "Available:",
+                skipped_job["available"]
+            )
+
+            skipped_count += 1
+            processed_ids.append(blueprint_id)
+
+        if not batch_jobs:
+
+            if not processed_ids:
+
+                print("Construction stopped: empty batch without skipped jobs")
+                return False
+
+            processed_set = set(processed_ids)
+
+            route = [
+                job
+                for job in route
+                if job["id"] not in processed_set
+            ]
+
+            continue
 
         print("Batch jobs:", len(batch_jobs))
+        print("Skipped jobs:", len(skipped_jobs))
         print("Material source stops:", batch_plan["source_count"])
         print("Cargo count:", batch_plan["cargo_count"])
         print("Cargo capacity:", batch_plan["cargo_capacity"])
@@ -200,8 +238,6 @@ def run(
 
             print("Construction stopped: material loading failed")
             return False
-
-        processed_ids = []
 
         for planned_job in batch_jobs:
 
@@ -261,7 +297,7 @@ def run(
                 if cargo_count < required_count:
 
                     print(
-                        "Construction stopped: material unavailable",
+                        "Skipping construction: material unavailable in cargo",
                         item_id,
                         "Required:",
                         required_count,
@@ -269,7 +305,9 @@ def run(
                         cargo_count
                     )
 
-                    return False
+                    skipped_count += 1
+                    processed_ids.append(blueprint_id)
+                    continue
 
             if not travel_with_reserve(
                 pioneer,
