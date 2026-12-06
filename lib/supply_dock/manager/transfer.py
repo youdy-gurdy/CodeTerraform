@@ -1,12 +1,13 @@
 # ==========================================
 # SUPPLY DOCK MANAGER
-# TRANSFER EXECUTION v1.3
+# TRANSFER EXECUTION v1.4
 #
 # DESIGN:
 # - Assign orders and execute planned transfers.
 # - Match asynchronous results to exact item variants.
 # - Reconcile transfer state after acknowledgement timeouts.
 # - Retry safely when source stock is consumed by concurrent production.
+# - Defer the transfer plan when the order requirement is already filled.
 # ==========================================
 
 from .inventory import get_inventory, get_source_count_by_id
@@ -483,6 +484,12 @@ def execute_transfer(
         print("TRANSFER DEFERRED: SOURCE VALIDATION FAILED")
         print("SOURCE COUNT:", result.get("source_count"))
         print("REQUIRED:", result.get("required", quantity))
+        return False
+
+    if result.get("status") == "quantity_exceeded":
+        print(
+            "TRANSFER DEFERRED: ORDER REQUIREMENT ALREADY FILLED"
+        )
         return False
 
     if result.get("status") != "accepted":
