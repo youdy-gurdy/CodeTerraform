@@ -1,16 +1,19 @@
 # ==========================================
-# THERMAL CAP CONTROLLER v1.0
+# THERMAL CAP CONTROLLER v1.1
 #
 # DESIGN:
-# - Prioritize tank storage and prevent chamber overpressure.
+# - Keep the steam outlet open for continuous storage.
+# - Prevent chamber overpressure when downstream storage is blocked.
 # ==========================================
 
-TARGET_ID = "gas_tank_1"
+TARGET_ID = "gas_tank_3"
 
 THROTTLE = 1.0
+
 RELIEF_OPEN_THRESHOLD = 0.90
 RELIEF_CLOSE_THRESHOLD = 0.70
-POLL_INTERVAL = 5
+
+POLL_INTERVAL = 1
 
 
 # ==========================================
@@ -24,13 +27,15 @@ if connection.status != "ok":
 
 
 # ==========================================
-# THROTTLE
+# INITIALIZE
 # ==========================================
+
+tank = get_component(TARGET_ID)
 
 result = self.set_throttle(THROTTLE)
 
 if result.status != "ok":
-    raise Exception("Failed to set steam throttle")
+    raise Exception("Failed to open steam outlet")
 
 
 # ==========================================
@@ -47,10 +52,19 @@ while True:
     stalled = self.is_stalled()
     overpressured = self.is_overpressured()
 
+    tank_fill = tank.fill_pct()
+
+    # Keep the steam outlet open
+    throttle_result = self.set_throttle(THROTTLE)
+
+    if throttle_result.status != "ok":
+        raise Exception("Failed to set steam throttle")
+
+    # Release excess steam when downstream flow is blocked
     if stalled and pressure >= RELIEF_OPEN_THRESHOLD:
         relief = 1.0
 
-    elif not stalled or pressure <= RELIEF_CLOSE_THRESHOLD:
+    elif pressure <= RELIEF_CLOSE_THRESHOLD:
         relief = 0.0
 
     relief_result = self.set_relief(relief)
@@ -62,6 +76,7 @@ while True:
         "Phase: " + str(phase)
         + " | Pressure: " + str(round(pressure * 100, 1)) + "%"
         + " | Flow: " + str(round(flow_rate, 2)) + " t/h"
+        + " | Tank: " + str(round(tank_fill * 100, 1)) + "%"
         + " | Stalled: " + str(stalled)
         + " | Overpressure: " + str(overpressured)
         + " | Relief: " + str(relief)
