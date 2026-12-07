@@ -6,6 +6,7 @@
 # - Query inventory for the assigned outpost.
 # - Manage production targets from local inventory.
 # - Support separate hysteresis thresholds for stock items.
+# - Allow production when no local storage slot exists.
 # ==========================================
 
 from storage.core.query import (
@@ -190,7 +191,10 @@ def update_targets(
         )
 
         if storage is None:
-            target_items.discard(item_id)
+
+            # No local storage slot means zero local stock.
+            # Dispatch performs the actual destination capacity check.
+            target_items.add(item_id)
             continue
 
         capacity = storage.get("capacity", 0)
