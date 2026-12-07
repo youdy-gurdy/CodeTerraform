@@ -2,6 +2,7 @@
 # OIL PUMP CONTROLLER v1.0
 #
 # DESIGN:
+# - Connect the pump to the oil storage tank.
 # - Control oil production based on tank capacity and well activity.
 # - Stop pumping when the storage tank is sufficiently full.
 # ==========================================
@@ -21,6 +22,8 @@ POLL_INTERVAL = 5
 # ==========================================
 
 tank = get_component(TANK_ID)
+
+tank.liquid_in.connect(self.id)
 
 pumping = False
 
