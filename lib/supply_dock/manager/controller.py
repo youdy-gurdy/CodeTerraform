@@ -1,6 +1,6 @@
 # ==========================================
 # SUPPLY DOCK MANAGER
-# MANAGER CONTROLLER v1.4
+# MANAGER CONTROLLER v1.5
 #
 # DESIGN:
 # - Manage Supply Docks across configured outposts.
@@ -12,6 +12,7 @@
 # - Account for shipped quantity and cargo across all docks.
 # - Monitor shared order completion.
 # - Recover existing dock orders after restart.
+# - Pass all managed docks to transfer reconciliation.
 # ==========================================
 
 from . import orders, inventory, planner, transfer
@@ -387,6 +388,7 @@ def transfer_from_dock(
         order_id,
         plan,
         dock,
+        docks,
         orders_api,
         comms,
         entry["transfer_channel"],
@@ -487,13 +489,14 @@ def run(get_component_fn, sleep_fn, settings):
     if comms is None:
         raise RuntimeError("Signal Bus unavailable")
 
-    print("=== SUPPLY DOCK MANAGER v1.7 ===")
+    print("=== SUPPLY DOCK MANAGER v1.8 ===")
     print("MANAGED OUTPOSTS:", normalized_ids)
     print("MANAGED DOCKS:", len(docks))
     print("FULL STOCK REQUIRED: ENABLED")
     print("ORDER SELECTION: PRIORITY ORDER")
     print("DOCK TRANSFER ORDER:", normalized_ids)
     print("AGGREGATE DOCK CARGO: ENABLED")
+    print("SHARED ORDER RECHECK: ENABLED")
 
     cycle = 0
     active_order = None

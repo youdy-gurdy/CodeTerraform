@@ -1,6 +1,6 @@
 # ==========================================
 # SUPPLY DOCK MANAGER
-# TRANSFER EXECUTION v1.4
+# TRANSFER EXECUTION v1.5
 #
 # DESIGN:
 # - Assign orders and execute planned transfers.
@@ -8,6 +8,7 @@
 # - Reconcile transfer state after acknowledgement timeouts.
 # - Retry safely when source stock is consumed by concurrent production.
 # - Defer the transfer plan when the order requirement is already filled.
+# - Recheck shared order cargo after zero-movement transfer failures.
 # ==========================================
 
 from .inventory import get_inventory, get_source_count_by_id
@@ -145,7 +146,10 @@ def get_order_shipped_quantity(order, item_id):
     shipped = get_value(order, "shipped", {}) or {}
     quantity = shipped.get(item_id, 0)
 
-    if not isinstance(quantity, int):
+    if (
+        not isinstance(quantity, int)
+        or isinstance(quantity, bool)
+    ):
         return None
 
     return quantity
@@ -158,6 +162,95 @@ def get_current_dock_order_id(dock):
         return None
 
     return get_order_id(order)
+
+
+def get_shared_order_remaining(
+    orders_api,
+    order_id,
+    item_id,
+    docks
+):
+    order = find_order(
+        orders_api,
+        order_id
+    )
+
+    if order is None:
+        print("SHARED ORDER RECHECK FAILED: ORDER NOT FOUND")
+        return None
+
+    required = get_value(
+        order,
+        "requires",
+        {}
+    ) or {}
+
+    shipped = get_value(
+        order,
+        "shipped",
+        {}
+    ) or {}
+
+    required_quantity = required.get(item_id)
+
+    shipped_quantity = shipped.get(item_id, 0)
+
+    if (
+        not isinstance(required_quantity, int)
+        or isinstance(required_quantity, bool)
+        or required_quantity < 0
+    ):
+        print("SHARED ORDER RECHECK FAILED: INVALID REQUIRED")
+        return None
+
+    if (
+        not isinstance(shipped_quantity, int)
+        or isinstance(shipped_quantity, bool)
+        or shipped_quantity < 0
+    ):
+        print("SHARED ORDER RECHECK FAILED: INVALID SHIPPED")
+        return None
+
+    aggregate_cargo = 0
+
+    for entry in docks:
+        dock = entry.get("dock")
+
+        if dock is None:
+            print("SHARED ORDER RECHECK FAILED: DOCK MISSING")
+            return None
+
+        dock_quantity = dock.count(item_id)
+
+        if (
+            not isinstance(dock_quantity, int)
+            or isinstance(dock_quantity, bool)
+            or dock_quantity < 0
+        ):
+            print(
+                "SHARED ORDER RECHECK FAILED: INVALID DOCK CARGO",
+                entry.get("dock_id")
+            )
+            return None
+
+        aggregate_cargo += dock_quantity
+
+    remaining = max(
+        0,
+        required_quantity
+        - shipped_quantity
+        - aggregate_cargo
+    )
+
+    print("=== SHARED ORDER RECHECK ===")
+    print("ORDER:", order_id)
+    print("ITEM:", item_id)
+    print("REQUIRED:", required_quantity)
+    print("SHIPPED:", shipped_quantity)
+    print("ALL DOCK CARGO:", aggregate_cargo)
+    print("REMAINING:", remaining)
+
+    return remaining
 
 
 def assign_order(
@@ -363,6 +456,7 @@ def execute_transfer(
     order_id,
     transfer,
     dock,
+    docks,
     orders_api,
     comms,
     transfer_channel,
@@ -492,6 +586,37 @@ def execute_transfer(
         )
         return False
 
+    if (
+        result.get("status") == "partial_or_unverified"
+        and result.get("moved") == 0
+    ):
+        remaining = get_shared_order_remaining(
+            orders_api,
+            order_id,
+            item_id,
+            docks
+        )
+
+        if remaining is None:
+            raise RuntimeError(
+                "Zero-movement transfer failed and shared "
+                "order state could not be verified."
+            )
+
+        if remaining <= 0:
+            print(
+                "TRANSFER DEFERRED: SHARED ORDER ALREADY FILLED",
+                "ITEM:",
+                item_id
+            )
+            return False
+
+        raise RuntimeError(
+            "Zero-movement transfer failed while order still "
+            "requires items. "
+            "REMAINING: " + str(remaining)
+        )
+
     if result.get("status") != "accepted":
         raise RuntimeError(
             "Transfer rejected: "
@@ -505,6 +630,7 @@ def execute_transfer_plan(
     order_id,
     plan,
     dock,
+    docks,
     orders_api,
     comms,
     transfer_channel,
@@ -523,6 +649,7 @@ def execute_transfer_plan(
             order_id,
             transfer,
             dock,
+            docks,
             orders_api,
             comms,
             transfer_channel,
