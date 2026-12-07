@@ -1,11 +1,9 @@
 # ==========================================
 # DRONE SERVICE v1.0
-# Automatic electric drone charging management
+# Automatic charging for docked electric drones
 # ==========================================
 
-DRONE_ID = "drone_1"
-
-CHARGE_TARGET = 0.95
+CHARGE_TARGET = 1.0
 POLL_INTERVAL = 5
 
 
@@ -20,46 +18,45 @@ def run():
     while True:
 
         docked = station.get_docked()
-
-        if DRONE_ID not in docked:
-            sleep(POLL_INTERVAL)
-            continue
-
         active = station.get_active()
         queue = station.get_queue()
 
-        if DRONE_ID in active or DRONE_ID in queue:
-            sleep(POLL_INTERVAL)
-            continue
+        for drone_id in docked:
 
-        drone = get_component(DRONE_ID)
+            if drone_id in active or drone_id in queue:
+                continue
 
-        if drone.battery.percent() >= CHARGE_TARGET:
-            sleep(POLL_INTERVAL)
-            continue
+            drone = get_component(drone_id)
 
-        station.set_status(
-            "Starting charge for " + DRONE_ID
-        )
+            if drone is None:
+                continue
 
-        result = station.charge(
-            DRONE_ID,
-            CHARGE_TARGET
-        )
+            try:
+                battery = drone.battery.percent()
+            except Exception:
+                continue
 
-        if result.status in (
-            "charging",
-            "queued",
-            "target_reached"
-        ):
-            station.set_status(
-                "Charge request accepted: " + result.status
+            if battery >= CHARGE_TARGET:
+                continue
+
+            result = station.charge(
+                drone_id,
+                CHARGE_TARGET
             )
-        else:
-            station.set_status(
-                "Charge request failed: " + result.status,
-                "error"
-            )
+
+            if result.status not in (
+                "charging",
+                "queued",
+                "target_reached"
+            ):
+
+                station.set_status(
+                    "Charge request failed for "
+                    + drone_id
+                    + ": "
+                    + result.status,
+                    "warn"
+                )
 
         sleep(POLL_INTERVAL)
 
