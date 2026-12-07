@@ -1,131 +1,34 @@
 # ==========================================
 # SUPPLY DOCK MANAGER
-# MANAGER CONTROLLER v1.9
+# MANAGER CONTROLLER v2.0
 #
 # DESIGN:
 # - Manage Supply Docks across configured outposts.
+# - Delegate dock management to docks.py.
 # - Select only orders with all required stock available.
-# - Aggregate stock across all managed outposts.
-# - Assign the same Earth order to every managed dock.
+# - Aggregate stock through inventory.py.
+# - Reuse inventory snapshots within a manager cycle.
 # - Process docks in configured outpost order.
 # - Transfer local stock up to the remaining order quantity.
 # - Account for shipped quantity and cargo across all docks.
 # - Monitor shared order completion.
-# - Recover existing dock orders after restart.
-# - Pass all managed docks to transfer reconciliation.
 # - Stop processing docks immediately after shared completion.
 # ==========================================
 
-from . import orders, inventory, planner, transfer
+from . import orders, inventory, planner, transfer, docks
 
 
 # ==========================================
-# DOCK DISCOVERY
+# ORDER SELECTION
 # ==========================================
-
-def discover_outpost_and_dock(get_component_fn, outpost_id):
-    outpost = get_component_fn(outpost_id)
-
-    if outpost is None:
-        raise RuntimeError(
-            "Outpost unavailable: " + str(outpost_id)
-        )
-
-    dock_refs = outpost.buildings("supply_dock")
-
-    if not dock_refs:
-        raise RuntimeError(
-            "Supply Dock not found in outpost: " + str(outpost_id)
-        )
-
-    if len(dock_refs) > 1:
-        raise RuntimeError(
-            "Multiple Supply Docks found in outpost: " + str(outpost_id)
-        )
-
-    dock_id = dock_refs[0].id
-
-    if not isinstance(dock_id, str) or not dock_id:
-        raise RuntimeError("Invalid Supply Dock ID")
-
-    dock = get_component_fn(dock_id)
-
-    if dock is None:
-        raise RuntimeError(
-            "Supply Dock component unavailable: " + dock_id
-        )
-
-    prefix = "supply_dock_"
-
-    if not dock_id.startswith(prefix):
-        raise RuntimeError(
-            "Unsupported Supply Dock ID format: " + dock_id
-        )
-
-    dock_number = dock_id[len(prefix):]
-
-    if not dock_number.isdigit():
-        raise RuntimeError(
-            "Invalid Supply Dock number: " + dock_id
-        )
-
-    channel_prefix = "supply.dock." + dock_number
-
-    print("OUTPOST:", outpost_id)
-    print("SUPPLY DOCK:", dock_id)
-
-    return {
-        "outpost_id": outpost_id,
-        "dock_id": dock_id,
-        "dock": dock,
-        "assign_channel": channel_prefix + ".assign",
-        "transfer_channel": channel_prefix + ".transfer",
-        "result_channel": channel_prefix + ".result",
-        "pending_results": []
-    }
-
-
-# ==========================================
-# AGGREGATE STOCK
-# ==========================================
-
-def get_aggregate_stock(outpost_ids):
-    stock_inventory = inventory.get_inventory(outpost_ids)
-
-    sources = inventory.get_available_transfer_sources(
-        stock_inventory
-    )
-
-    totals = {}
-
-    for source in sources:
-        for stack in source.get("stacks", []):
-            item_id = stack.get("item_id")
-            count = stack.get("count", 0)
-
-            if not item_id:
-                continue
-
-            if (
-                not isinstance(count, int)
-                or isinstance(count, bool)
-                or count <= 0
-            ):
-                continue
-
-            totals[item_id] = (
-                totals.get(item_id, 0) + count
-            )
-
-    return totals
-
 
 def order_has_all_required_stock(order, stock):
+    orders.validate_order_quantities(order)
+
     required = orders.get_value(
         order,
-        "requires",
-        {}
-    ) or {}
+        "requires"
+    )
 
     shipped = orders.get_value(
         order,
@@ -133,25 +36,8 @@ def order_has_all_required_stock(order, stock):
         {}
     ) or {}
 
-    if not required:
-        return False
-
     for item_id, required_quantity in required.items():
-
-        if (
-            not isinstance(required_quantity, int)
-            or isinstance(required_quantity, bool)
-            or required_quantity < 0
-        ):
-            return False
-
         shipped_quantity = shipped.get(item_id, 0)
-
-        if (
-            not isinstance(shipped_quantity, int)
-            or isinstance(shipped_quantity, bool)
-        ):
-            shipped_quantity = 0
 
         remaining = max(
             0,
@@ -159,6 +45,16 @@ def order_has_all_required_stock(order, stock):
         )
 
         available = stock.get(item_id, 0)
+
+        if (
+            not isinstance(available, int)
+            or isinstance(available, bool)
+            or available < 0
+        ):
+            raise RuntimeError(
+                "Invalid aggregate inventory quantity: "
+                + str(item_id)
+            )
 
         if available < remaining:
             return False
@@ -168,20 +64,24 @@ def order_has_all_required_stock(order, stock):
 
 def select_order_with_stock(
     orders_api,
-    outpost_ids,
     priority_weekly,
-    priority_campaign
+    priority_campaign,
+    inventory_snapshot,
+    candidates=None
 ):
-    candidates = orders.collect_candidates(
-        orders_api,
-        priority_weekly,
-        priority_campaign
-    )
+    if candidates is None:
+        candidates = orders.collect_candidates(
+            orders_api,
+            priority_weekly,
+            priority_campaign
+        )
 
     if not candidates:
         return None
 
-    stock = get_aggregate_stock(outpost_ids)
+    stock = inventory.get_aggregate_stock(
+        inventory_snapshot
+    )
 
     for entry in candidates:
         order = entry["order"]
@@ -209,137 +109,24 @@ def select_order_with_stock(
 
 
 # ==========================================
-# DOCK STATE
-# ==========================================
-
-def get_current_dock_order_id(dock):
-    return transfer.get_current_dock_order_id(dock)
-
-
-def dock_is_ready(dock):
-    return (
-        dock.current_order() is None
-        and not dock.is_enabled()
-        and dock.total() == 0
-    )
-
-
-def get_active_order_id(docks):
-    active_ids = []
-
-    for entry in docks:
-        current_id = get_current_dock_order_id(
-            entry["dock"]
-        )
-
-        if current_id is None:
-            continue
-
-        if current_id not in active_ids:
-            active_ids.append(current_id)
-
-    if len(active_ids) > 1:
-        raise RuntimeError(
-            "Managed Supply Docks have different active orders: "
-            + str(active_ids)
-        )
-
-    if active_ids:
-        return active_ids[0]
-
-    return None
-
-
-def get_aggregate_dock_cargo(docks, order):
-    required = orders.get_value(
-        order,
-        "requires",
-        {}
-    ) or {}
-
-    cargo = {}
-
-    for item_id in required:
-        total = 0
-
-        for entry in docks:
-            total += entry["dock"].count(item_id)
-
-        cargo[item_id] = total
-
-    return cargo
-
-
-# ==========================================
-# ORDER ASSIGNMENT
-# ==========================================
-
-def assign_order_to_dock(
-    order,
-    entry,
-    settings,
-    comms,
-    sleep_fn
-):
-    dock = entry["dock"]
-    order_id = orders.get_order_id(order)
-
-    current_id = get_current_dock_order_id(dock)
-
-    if current_id == order_id:
-        if not dock.is_enabled():
-            if dock.total() > 0:
-                print(
-                    "DOCK DISABLED WITH CARGO:",
-                    entry["dock_id"]
-                )
-                return False
-
-        else:
-            return True
-
-    if current_id is not None:
-        raise RuntimeError(
-            "Dock already has another order: "
-            + str(current_id)
-        )
-
-    if not dock_is_ready(dock):
-        print("DOCK NOT READY:", entry["dock_id"])
-        return False
-
-    transfer.assign_order(
-        order,
-        dock,
-        comms,
-        entry["assign_channel"],
-        entry["result_channel"],
-        entry["pending_results"],
-        settings["RESULT_TIMEOUT_CYCLES"],
-        settings["POLL_INTERVAL"],
-        sleep_fn
-    )
-
-    return True
-
-
-# ==========================================
 # LOCAL TRANSFER
 # ==========================================
 
 def transfer_from_dock(
     order,
     entry,
-    docks,
+    managed_docks,
     orders_api,
     comms,
     settings,
-    sleep_fn
+    sleep_fn,
+    inventory_snapshot,
+    planning_inventory_cache
 ):
     dock = entry["dock"]
     order_id = orders.get_order_id(order)
 
-    if get_current_dock_order_id(dock) != order_id:
+    if docks.get_current_dock_order_id(dock) != order_id:
         return
 
     if not dock.is_enabled():
@@ -356,18 +143,33 @@ def transfer_from_dock(
             + str(order_id)
         )
 
-    current_inventory = inventory.get_inventory(
-        [entry["outpost_id"]]
-    )
+    outpost_id = entry["outpost_id"]
 
-    aggregate_cargo = get_aggregate_dock_cargo(
-        docks,
+    if inventory_snapshot is not None:
+        local_inventory = inventory.get_inventory_for_outpost(
+            inventory_snapshot,
+            outpost_id
+        )
+
+    else:
+        if outpost_id not in planning_inventory_cache:
+            planning_inventory_cache[outpost_id] = (
+                inventory.get_inventory([outpost_id])
+            )
+
+        local_inventory = inventory.get_inventory_for_outpost(
+            planning_inventory_cache[outpost_id],
+            outpost_id
+        )
+
+    aggregate_cargo = docks.get_aggregate_cargo(
+        managed_docks,
         current_order
     )
 
     plan = planner.build_transfer_plan(
         current_order,
-        current_inventory,
+        local_inventory,
         dock,
         aggregate_cargo
     )
@@ -375,13 +177,13 @@ def transfer_from_dock(
     if not plan:
         print(
             "NO LOCAL TRANSFER:",
-            entry["outpost_id"]
+            outpost_id
         )
         return
 
     print(
         "LOCAL TRANSFER PLAN:",
-        entry["outpost_id"],
+        outpost_id,
         plan
     )
 
@@ -389,7 +191,7 @@ def transfer_from_dock(
         order_id,
         plan,
         dock,
-        docks,
+        managed_docks,
         orders_api,
         comms,
         entry["transfer_channel"],
@@ -398,48 +200,13 @@ def transfer_from_dock(
         settings["RESULT_TIMEOUT_CYCLES"],
         settings["POLL_INTERVAL"],
         sleep_fn,
-        [entry["outpost_id"]]
+        [outpost_id]
     )
 
     if not accepted:
         print(
             "TRANSFER DEFERRED:",
-            entry["outpost_id"]
-        )
-
-
-# ==========================================
-# ORDER RECOVERY
-# ==========================================
-
-def recover_or_assign_order(
-    order,
-    docks,
-    orders_api,
-    comms,
-    settings,
-    sleep_fn
-):
-    order_id = orders.get_order_id(order)
-
-    for entry in docks:
-        current_id = get_current_dock_order_id(
-            entry["dock"]
-        )
-
-        if current_id is not None and current_id != order_id:
-            raise RuntimeError(
-                "Unexpected active order on dock "
-                + entry["dock_id"]
-            )
-
-    for entry in docks:
-        assign_order_to_dock(
-            order,
-            entry,
-            settings,
-            comms,
-            sleep_fn
+            outpost_id
         )
 
 
@@ -471,11 +238,11 @@ def run(get_component_fn, sleep_fn, settings):
     settings = dict(settings)
     settings["OUTPOST_IDS"] = normalized_ids
 
-    docks = []
+    managed_docks = []
 
     for outpost_id in normalized_ids:
-        docks.append(
-            discover_outpost_and_dock(
+        managed_docks.append(
+            docks.discover_outpost_and_dock(
                 get_component_fn,
                 outpost_id
             )
@@ -490,9 +257,9 @@ def run(get_component_fn, sleep_fn, settings):
     if comms is None:
         raise RuntimeError("Signal Bus unavailable")
 
-    print("=== SUPPLY DOCK MANAGER v1.9 ===")
+    print("=== SUPPLY DOCK MANAGER v2.0 ===")
     print("MANAGED OUTPOSTS:", normalized_ids)
-    print("MANAGED DOCKS:", len(docks))
+    print("MANAGED DOCKS:", len(managed_docks))
     print("FULL STOCK REQUIRED: ENABLED")
     print("ORDER SELECTION: PRIORITY ORDER")
     print("DOCK TRANSFER ORDER:", normalized_ids)
@@ -507,7 +274,13 @@ def run(get_component_fn, sleep_fn, settings):
         cycle += 1
 
         try:
-            active_id = get_active_order_id(docks)
+            # Inventory is scanned only when a new order
+            # must be selected.
+            cycle_inventory = None
+
+            active_id = docks.get_active_order_id(
+                managed_docks
+            )
 
             if active_id is not None:
                 active_order = orders.find_order(
@@ -522,11 +295,26 @@ def run(get_component_fn, sleep_fn, settings):
                     )
 
             elif active_order is None:
-                active_order = select_order_with_stock(
+                candidates = orders.collect_candidates(
                     orders_api,
-                    normalized_ids,
                     settings["PRIORITY_WEEKLY"],
                     settings["PRIORITY_CAMPAIGN"]
+                )
+
+                if not candidates:
+                    sleep_fn(settings["POLL_INTERVAL"])
+                    continue
+
+                cycle_inventory = inventory.get_inventory(
+                    normalized_ids
+                )
+
+                active_order = select_order_with_stock(
+                    orders_api,
+                    settings["PRIORITY_WEEKLY"],
+                    settings["PRIORITY_CAMPAIGN"],
+                    cycle_inventory,
+                    candidates
                 )
 
                 if active_order is None:
@@ -535,6 +323,8 @@ def run(get_component_fn, sleep_fn, settings):
 
             order_id = orders.get_order_id(active_order)
             order_kind = orders.get_value(active_order, "kind")
+
+            orders.validate_order_quantities(active_order)
 
             status = orders.get_order_status(
                 orders_api,
@@ -567,25 +357,31 @@ def run(get_component_fn, sleep_fn, settings):
                     "Order disappeared: " + str(order_id)
                 )
 
-            recover_or_assign_order(
+            docks.recover_or_assign_order(
                 active_order,
-                docks,
+                managed_docks,
                 orders_api,
                 comms,
                 settings,
                 sleep_fn
             )
 
+            # Cache local planning scans for this cycle.
+            # A selection snapshot takes precedence when available.
+            planning_inventory_cache = {}
+
             # Process docks sequentially in OUTPOST_IDS order.
-            for entry in docks:
+            for entry in managed_docks:
                 transfer_from_dock(
                     active_order,
                     entry,
-                    docks,
+                    managed_docks,
                     orders_api,
                     comms,
                     settings,
-                    sleep_fn
+                    sleep_fn,
+                    cycle_inventory,
+                    planning_inventory_cache
                 )
 
                 # Check global completion after each dock.
