@@ -53,6 +53,9 @@ HEARTBEAT_TIMEOUT = 30
 START_THRESHOLD = 0.70
 STOP_THRESHOLD = 0.90
 
+STOCK_START_THRESHOLD = 0.05
+STOCK_STOP_THRESHOLD = 0.10
+
 SMELTER_CAPACITY = 50
 
 DESTINATION_RETRY_DELAY = 60
@@ -85,22 +88,65 @@ if not isinstance(OUTPOST_ID, str) or not OUTPOST_ID:
         "Invalid outpost ID for factory: " + FACTORY_KEY
     )
 
+
 SMELTER_ITEMS = factory.get("smelter_items", [])
-FABRICATOR_ITEMS = factory.get("fabricator_items", [])
+FABRICATOR_CONFIG = factory.get("fabricator_items")
 
 if not isinstance(SMELTER_ITEMS, list):
     raise RuntimeError("Invalid smelter_items configuration")
 
-if not isinstance(FABRICATOR_ITEMS, list):
-    raise RuntimeError("Invalid fabricator_items configuration")
+if not isinstance(FABRICATOR_CONFIG, dict):
+    raise RuntimeError(
+        "fabricator_items must use the bulk/stock/on_demand format"
+    )
 
-for item_id in SMELTER_ITEMS + FABRICATOR_ITEMS:
-    if not isinstance(item_id, str) or not item_id:
-        raise RuntimeError("Invalid production item configuration")
+required_fabricator_groups = {
+    "bulk",
+    "stock",
+    "on_demand",
+}
 
+if set(FABRICATOR_CONFIG.keys()) != required_fabricator_groups:
+    raise RuntimeError(
+        "fabricator_items must contain exactly: bulk, stock, on_demand"
+    )
+
+FABRICATOR_BULK_ITEMS = FABRICATOR_CONFIG["bulk"]
+FABRICATOR_STOCK_ITEMS = FABRICATOR_CONFIG["stock"]
+FABRICATOR_ON_DEMAND_ITEMS = FABRICATOR_CONFIG["on_demand"]
+
+for group_name, items in (
+    ("smelter_items", SMELTER_ITEMS),
+    ("fabricator_items.bulk", FABRICATOR_BULK_ITEMS),
+    ("fabricator_items.stock", FABRICATOR_STOCK_ITEMS),
+    ("fabricator_items.on_demand", FABRICATOR_ON_DEMAND_ITEMS),
+):
+    if not isinstance(items, list):
+        raise RuntimeError(
+            "Invalid production item list: " + group_name
+        )
+
+    for item_id in items:
+        if not isinstance(item_id, str) or not item_id:
+            raise RuntimeError(
+                "Invalid production item in " + group_name
+            )
+
+fabricator_item_groups = (
+    FABRICATOR_BULK_ITEMS
+    + FABRICATOR_STOCK_ITEMS
+    + FABRICATOR_ON_DEMAND_ITEMS
+)
+
+if len(fabricator_item_groups) != len(set(fabricator_item_groups)):
+    raise RuntimeError(
+        "Fabricator items must not appear in multiple groups"
+    )
 
 ACTIVE_PRODUCTION_ITEMS = (
-    SMELTER_ITEMS + FABRICATOR_ITEMS
+    SMELTER_ITEMS
+    + FABRICATOR_BULK_ITEMS
+    + FABRICATOR_STOCK_ITEMS
 )
 
 
@@ -239,11 +285,14 @@ def is_machine_available(machine):
     )
 
 
-print("=== PRODUCTION MANAGER v1.5 ===")
+print("=== PRODUCTION MANAGER v1.6 ===")
 print("FACTORY:", FACTORY_KEY)
 print("OUTPOST:", OUTPOST_ID)
 print("SMELTER ITEMS:", len(SMELTER_ITEMS))
-print("FABRICATOR ITEMS:", len(FABRICATOR_ITEMS))
+print("FABRICATOR BULK ITEMS:", len(FABRICATOR_BULK_ITEMS))
+print("FABRICATOR STOCK ITEMS:", len(FABRICATOR_STOCK_ITEMS))
+print("FABRICATOR ON-DEMAND ITEMS:", len(FABRICATOR_ON_DEMAND_ITEMS))
+print("STOCK THRESHOLDS:", STOCK_START_THRESHOLD, STOCK_STOP_THRESHOLD)
 print("STATUS CHANNEL:", STATUS_CHANNEL)
 print("RESULT CHANNEL:", RESULT_CHANNEL)
 print("MANUAL CHANNEL:", MANUAL_CHANNEL)
@@ -360,7 +409,10 @@ while True:
                 ACTIVE_PRODUCTION_ITEMS,
                 target_items,
                 START_THRESHOLD,
-                STOP_THRESHOLD
+                STOP_THRESHOLD,
+                FABRICATOR_STOCK_ITEMS,
+                STOCK_START_THRESHOLD,
+                STOCK_STOP_THRESHOLD
             )
 
             # ----------------------------------
@@ -565,11 +617,12 @@ while True:
                 # Automatic production
                 # ----------------------------------
 
+                # Bulk production keeps the existing 70% / 90% policy.
                 task = select_task(
                     inventory,
                     equipment,
                     machine,
-                    ACTIVE_PRODUCTION_ITEMS,
+                    SMELTER_ITEMS + FABRICATOR_BULK_ITEMS,
                     target_items,
                     dispatched_items,
                     destination_retry_after,
@@ -581,6 +634,32 @@ while True:
                     START_THRESHOLD,
                     STOP_THRESHOLD
                 )
+
+                # Fabricator stock uses a separate 5% / 15% hysteresis.
+                if machine_type == "fabricator":
+
+                    stock_task = select_task(
+                        inventory,
+                        equipment,
+                        machine,
+                        FABRICATOR_STOCK_ITEMS,
+                        target_items,
+                        dispatched_items,
+                        destination_retry_after,
+                        worker_status,
+                        SMELTER_RECIPES,
+                        FABRICATOR_RECIPES,
+                        cycle,
+                        SMELTER_CAPACITY,
+                        STOCK_START_THRESHOLD,
+                        STOCK_STOP_THRESHOLD
+                    )
+
+                    if stock_task is not None and (
+                        task is None
+                        or stock_task["fill"] < task["fill"]
+                    ):
+                        task = stock_task
 
                 if task is None:
 

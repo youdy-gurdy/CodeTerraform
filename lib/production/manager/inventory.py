@@ -1,10 +1,11 @@
 # ==========================================
 # PRODUCTION
-# INVENTORY v1.2
+# INVENTORY v1.3
 #
 # DESIGN:
 # - Query inventory for the assigned outpost.
 # - Manage production targets from local inventory.
+# - Support separate hysteresis thresholds for stock items.
 # ==========================================
 
 from storage.core.query import (
@@ -173,8 +174,13 @@ def update_targets(
     active_items,
     target_items,
     start_threshold,
-    stop_threshold
+    stop_threshold,
+    stock_items=None,
+    stock_start_threshold=0.05,
+    stock_stop_threshold=0.15
 ):
+
+    stock_items = set(stock_items or [])
 
     for item_id in active_items:
 
@@ -184,7 +190,7 @@ def update_targets(
         )
 
         if storage is None:
-            target_items.add(item_id)
+            target_items.discard(item_id)
             continue
 
         capacity = storage.get("capacity", 0)
@@ -194,6 +200,18 @@ def update_targets(
             continue
 
         fill = storage.get("count", 0) / capacity
+
+        if item_id in stock_items:
+
+            # Hysteresis: start below 5%, stop at or above 15%.
+            # Between the thresholds, preserve the current target state.
+            if fill < stock_start_threshold:
+                target_items.add(item_id)
+
+            elif fill >= stock_stop_threshold:
+                target_items.discard(item_id)
+
+            continue
 
         if fill < start_threshold:
             target_items.add(item_id)
