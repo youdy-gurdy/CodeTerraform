@@ -2,11 +2,7 @@
 # SUPPLY DOCK MANAGER
 # TRANSFER RECONCILIATION v1.0
 #
-# DESIGN:
-# - Reconcile shared order quantities across all docks.
-# - Verify zero-movement transfer results.
-# - Reconcile transfer state after acknowledgement timeouts.
-# - Block automatic retries when execution is uncertain.
+# Verifies transfer results and uncertain execution states.
 # ==========================================
 
 from .inventory import get_inventory, get_source_count_by_id

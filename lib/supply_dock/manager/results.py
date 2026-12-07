@@ -2,12 +2,7 @@
 # SUPPLY DOCK MANAGER
 # ASYNC RESULTS v1.0
 #
-# DESIGN:
-# - Send Signal Bus messages.
-# - Collect asynchronous results.
-# - Buffer unmatched results.
-# - Match results to exact transfer requests.
-# - Wait for results with bounded polling.
+# Handles asynchronous messages and result matching.
 # ==========================================
 
 from .orders import get_value

@@ -2,12 +2,7 @@
 # SUPPLY DOCK MANAGER
 # ORDER HANDLING v1.2
 #
-# DESIGN:
-# - Discover and prioritize globally available orders.
-# - Select orders independently of local inventory.
-# - Resolve order details and current status.
-# - Detect completed weekly orders after they leave the active list.
-# - Validate all order quantities before processing.
+# Retrieves, validates, and prioritizes orders.
 # ==========================================
 
 

@@ -1,9 +1,7 @@
 # ==========================================
 # SUPPLY DOCK MANAGER v1.1
 #
-# DESIGN:
-# - Manage multiple Supply Docks from one manager.
-# - Configure managed outposts in OUTPOST_IDS.
+# Configures managed outposts and execution settings.
 # ==========================================
 
 from supply_dock.manager.controller import run

@@ -2,11 +2,7 @@
 # SUPPLY DOCK MANAGER
 # TRANSFER PLANNER v1.3
 #
-# DESIGN:
-# - Calculate remaining quantities after shipped and all dock cargo.
-# - Allocate exact item variants across local transfer sources.
-# - Build partial plans from local stock.
-# - Reject invalid order quantities before planning.
+# Builds transfer plans from remaining order quantities.
 # ==========================================
 
 from .orders import (

@@ -2,11 +2,7 @@
 # SUPPLY DOCK MANAGER
 # TRANSFER EXECUTION v1.7
 #
-# DESIGN:
-# - Assign orders and execute planned transfers.
-# - Delegate asynchronous communication to results.py.
-# - Delegate transfer-state verification to reconciliation.py.
-# - Defer transfers when source stock or order requirements change.
+# Assigns orders and executes item transfers.
 # ==========================================
 
 from .inventory import get_inventory, get_source_count_by_id

@@ -2,14 +2,8 @@
 # SUPPLY DOCK MANAGER
 # DOCK MANAGEMENT v1.0
 #
-# DESIGN:
-# - Discover and initialize Supply Docks.
-# - Read dock order and readiness state.
-# - Aggregate cargo across managed docks.
-# - Assign shared orders to managed docks.
-# - Recover existing dock orders after restart.
+# Handles dock discovery, assignment, and state.
 # ==========================================
-
 from . import orders, transfer
 
 

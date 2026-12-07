@@ -2,14 +2,8 @@
 # SUPPLY DOCK MANAGER
 # INVENTORY ACCESS v1.2
 #
-# DESIGN:
-# - Scan inventory for configured outposts.
-# - Discover eligible transfer sources through Storage Manager.
-# - Aggregate available stock across outposts.
-# - Reuse inventory snapshots within a manager cycle.
-# - Provide exact variant-level source counts.
+# Scans inventory and aggregates available stock.
 # ==========================================
-
 from storage.core.inventory import scan_inventory
 from storage.core.registry import get_transfer_source_types
 

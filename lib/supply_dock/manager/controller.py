@@ -2,19 +2,9 @@
 # SUPPLY DOCK MANAGER
 # MANAGER CONTROLLER v2.0
 #
-# DESIGN:
-# - Manage Supply Docks across configured outposts.
-# - Delegate dock management to docks.py.
-# - Select only orders with all required stock available.
-# - Aggregate stock through inventory.py.
-# - Reuse inventory snapshots within a manager cycle.
-# - Process docks in configured outpost order.
-# - Transfer local stock up to the remaining order quantity.
-# - Account for shipped quantity and cargo across all docks.
-# - Monitor shared order completion.
-# - Stop processing docks immediately after shared completion.
+# Coordinates order selection, dock assignment,
+# transfers, and shared order completion.
 # ==========================================
-
 from . import orders, inventory, planner, transfer, docks
 
 
