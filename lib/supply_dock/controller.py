@@ -1,9 +1,10 @@
 # ==========================================
-# SUPPLY DOCK CONTROLLER v1.1
+# SUPPLY DOCK CONTROLLER v1.2
 #
 # DESIGN:
 # - Process Supply Dock assignment and variant-aware transfer commands.
 # - Report results through Signal Bus with pending delivery recovery.
+# - Reconcile zero-movement transfers against current order state.
 # ==========================================
 
 from storage.logistics.transfer import execute_transfer
@@ -78,6 +79,49 @@ class SupplyDockController:
             return None
 
         return self.get_value(order, "id")
+
+    def get_order_remaining(self, order_id, item_id):
+
+        current = self.dock.current_order()
+
+        if current is None:
+            return None
+
+        if self.get_value(current, "id") != order_id:
+            return None
+
+        required = self.get_value(
+            current,
+            "requires",
+            {}
+        ) or {}
+
+        shipped = self.get_value(
+            current,
+            "shipped",
+            {}
+        ) or {}
+
+        required_quantity = required.get(item_id, 0)
+        shipped_quantity = shipped.get(item_id, 0)
+        dock_quantity = self.dock.count(item_id)
+
+        if (
+            not isinstance(required_quantity, int)
+            or isinstance(required_quantity, bool)
+            or not isinstance(shipped_quantity, int)
+            or isinstance(shipped_quantity, bool)
+            or not isinstance(dock_quantity, int)
+            or isinstance(dock_quantity, bool)
+        ):
+            return None
+
+        return max(
+            0,
+            required_quantity
+            - shipped_quantity
+            - dock_quantity
+        )
 
     def print_dock_status(self):
 
@@ -400,15 +444,18 @@ class SupplyDockController:
                 "message": "Supply Dock is not enabled",
             }
 
-        required = self.get_value(current, "requires", {}) or {}
-        shipped = self.get_value(current, "shipped", {}) or {}
-
-        remaining = max(
-            0,
-            required.get(item_id, 0)
-            - shipped.get(item_id, 0)
-            - self.dock.count(item_id)
+        remaining = self.get_order_remaining(
+            order_id,
+            item_id
         )
+
+        if remaining is None:
+
+            return {
+                "success": False,
+                "status": "order_state_unavailable",
+                "message": "Could not verify current order quantities",
+            }
 
         if quantity > remaining:
 
@@ -534,6 +581,40 @@ class SupplyDockController:
 
         if not result.get("success"):
 
+            moved = result.get("moved")
+
+            if (
+                isinstance(moved, int)
+                and not isinstance(moved, bool)
+                and moved == 0
+            ):
+
+                remaining = self.get_order_remaining(
+                    order_id,
+                    item_id
+                )
+
+                if remaining == 0:
+
+                    print(
+                        "TRANSFER SKIPPED: ORDER ALREADY FULFILLED",
+                        "ITEM =", item_id
+                    )
+
+                    return self.report_result(
+                        action,
+                        order_id,
+                        "quantity_exceeded",
+                        "Order requirement was filled before transfer completed",
+                        source_id=source_id,
+                        item_id=item_id,
+                        properties=properties,
+                        requested=quantity,
+                        moved=0,
+                        remaining=0,
+                        review_required=False
+                    )
+
             return self.report_result(
                 action,
                 order_id,
@@ -543,7 +624,7 @@ class SupplyDockController:
                 item_id=item_id,
                 properties=properties,
                 requested=quantity,
-                moved=result.get("moved"),
+                moved=moved,
                 source_delta=result.get("source_delta"),
                 destination_delta=result.get("destination_delta"),
                 review_required=True
@@ -616,7 +697,7 @@ class SupplyDockController:
 
     def run(self):
 
-        print("=== SUPPLY DOCK CONTROLLER v1.1 ===")
+        print("=== SUPPLY DOCK CONTROLLER v1.2 ===")
         print("DOCK:", self.dock_id)
         print("MODE: CONTINUOUS")
         print("TRANSFER EXECUTOR: ENABLED")
