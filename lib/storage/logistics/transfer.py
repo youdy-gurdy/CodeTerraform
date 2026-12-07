@@ -1,6 +1,6 @@
 # ==========================================
 # STORAGE MANAGER
-# TRANSFER EXECUTOR v1.5
+# TRANSFER EXECUTOR v1.6
 #
 # DESIGN:
 # - Execute transfers through source and destination adapters.
@@ -266,6 +266,43 @@ def validate_source_adapter(
     properties,
     local_output_slot=None
 ):
+
+    if adapter.name == "fabricator" and local_output_slot is not None:
+
+        try:
+
+            source_count = get_item_count(
+                local_output_slot,
+                item_id,
+                properties
+            )
+
+            if source_count < quantity:
+
+                return make_result(
+                    False,
+                    "insufficient_stock",
+                    "Fabricator output buffer validation failed",
+                    source_count=source_count,
+                    required=quantity,
+                    properties=properties,
+                    item_id=item_id
+                ), None
+
+            return None, {
+                "source_count": source_count,
+                "properties": properties,
+            }
+
+        except Exception as error:
+
+            return make_result(
+                False,
+                "source_read_error",
+                str(error),
+                item_id=item_id,
+                properties=properties
+            ), None
 
     if (
         adapter.name != "battery_charger"
@@ -597,6 +634,28 @@ def execute_transfer(
         elif (
             source_type == "battery_charger"
             and destination_type == "warehouse"
+        ):
+
+            connection = local_output_slot.connect(
+                destination_id
+            )
+
+            if connection.status == "ok":
+
+                connected_id = local_output_slot.connected_id()
+
+                if connected_id == destination_id:
+
+                    transfer = local_output_slot.send(
+                        item_id,
+                        quantity,
+                        properties,
+                        "exact"
+                    )
+
+        elif (
+            source_type == "fabricator"
+            and local_output_slot is not None
         ):
 
             connection = local_output_slot.connect(

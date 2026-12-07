@@ -1,9 +1,10 @@
 # ==========================================
 # PRODUCTION
-# DELIVERY v1.0
+# DELIVERY v1.2
 #
 # DESIGN:
 # - Deliver shared output buffers to allocated destinations.
+# - Use the actual output buffer as the transfer source.
 # - Retry busy transfers using cycle-based tracking.
 # ==========================================
 
@@ -118,7 +119,8 @@ def deliver_buffer(
                 machine_id,
                 equipment_id,
                 item_id,
-                amount
+                amount,
+                local_output_slot=slot
             )
 
             result_status = transfer_result_value(

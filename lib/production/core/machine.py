@@ -1,11 +1,12 @@
 # ==========================================
 # PRODUCTION
-# MACHINE ADAPTER v1.4
+# MACHINE ADAPTER v1.5
 #
 # DESIGN:
 # - Provide a unified interface for production machines.
 # - Abstract machine-specific access.
 # - Clear orphan inputs when required fluids are unavailable.
+# - Automatically connect Fabricator fluid inputs.
 # ==========================================
 
 from production.logistics.input_loader import load_recipe_inputs
@@ -444,6 +445,48 @@ class FabricatorAdapter(BaseMachineAdapter):
 
         return True, "Steam connected: " + target_id
 
+    def ensure_oil_connection(self, recipe):
+
+        fluid_inputs = getattr(
+            recipe,
+            "fluid_inputs",
+            {}
+        ) or {}
+
+        if fluid_inputs.get("oil_in", 0) <= 0:
+            return True, "Oil supply not required"
+
+        outpost = self.machine.outpost
+        oil_tank_ids = []
+
+        for ref in outpost.buildings("liquid_tank"):
+            tank = get_component(ref.id)
+
+            if tank.fluid() == "oil":
+                oil_tank_ids.append(ref.id)
+
+        connected_id = self.machine.oil_in.connected_id()
+
+        if connected_id in oil_tank_ids:
+            return True, "Oil source already connected"
+
+        if not oil_tank_ids:
+            return False, "No oil tank found in outpost"
+
+        target_id = oil_tank_ids[0]
+
+        result = self.machine.oil_in.connect(target_id)
+
+        if getattr(result, "status", None) != "ok":
+            return False, "Oil connection failed: " + str(
+                getattr(result, "message", result)
+            )
+
+        if self.machine.oil_in.connected_id() != target_id:
+            return False, "Oil connection verification failed"
+
+        return True, "Oil connected: " + target_id
+
     def get_input_state(self):
 
         items = self.machine.get_stockpile() or {}
@@ -462,6 +505,11 @@ class FabricatorAdapter(BaseMachineAdapter):
             return False, message
 
         success, message = self.ensure_steam_connection(recipe)
+
+        if not success:
+            return False, message
+
+        success, message = self.ensure_oil_connection(recipe)
 
         if not success:
             return False, message
