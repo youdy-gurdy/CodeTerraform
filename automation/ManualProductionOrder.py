@@ -2,10 +2,9 @@
 # MANUAL PRODUCTION ORDER v1.1
 #
 # DESIGN:
-# - Route manual production orders to the best factory.
+# - Route manual production orders to a configured factory.
+# - Only consider factories registered for the requested item.
 # - Prefer a factory that can produce the requested item now.
-# - If neither factory can produce it now, use the
-#   factory with the smallest outpost number.
 # ==========================================
 
 from production.manager.inventory import get_inventory
@@ -50,6 +49,7 @@ def get_factory_list(notebook):
         factories.append({
             "key": factory_key,
             "outpost_id": outpost_id,
+            "config": factory,
         })
 
     if not factories:
@@ -62,6 +62,69 @@ def get_factory_list(notebook):
     )
 
     return factories
+
+
+def is_item_registered(factory, machine_type, item_id):
+
+    config = factory.get("config", {})
+
+    if machine_type == "smelter":
+
+        items = config.get("smelter_items", [])
+
+        return (
+            isinstance(items, list)
+            and item_id in items
+        )
+
+    if machine_type == "fabricator":
+
+        groups = config.get("fabricator_items", {})
+
+        if not isinstance(groups, dict):
+            return False
+
+        for group_name in (
+            "bulk",
+            "stock",
+            "on_demand",
+        ):
+
+            items = groups.get(group_name, [])
+
+            if (
+                isinstance(items, list)
+                and item_id in items
+            ):
+                return True
+
+    return False
+
+
+def get_registered_factories(
+    factories,
+    machine_type,
+    item_id
+):
+
+    registered = []
+
+    for factory in factories:
+
+        if is_item_registered(
+            factory,
+            machine_type,
+            item_id
+        ):
+            registered.append(factory)
+
+    if not registered:
+        raise RuntimeError(
+            "Item is not registered in any factory: "
+            + item_id
+        )
+
+    return registered
 
 
 def get_recipe(item_id, recipes):
@@ -197,6 +260,13 @@ def select_factory(
     item_id
 ):
 
+    # Only factories registered for this item are candidates.
+    candidates = get_registered_factories(
+        factories,
+        machine_type,
+        item_id
+    )
+
     network = get_component("outpost_network")
 
     if network is None:
@@ -207,7 +277,7 @@ def select_factory(
     for outpost_ref in network.outposts():
         outpost_refs[outpost_ref.id] = outpost_ref
 
-    for factory in factories:
+    for factory in candidates:
 
         if can_produce_now(
             factory,
@@ -218,9 +288,9 @@ def select_factory(
         ):
             return factory
 
-    # No factory can produce immediately.
-    # Use the factory with the smallest outpost number.
-    return factories[0]
+    # No registered factory can produce immediately.
+    # Use the registered factory with the smallest outpost number.
+    return candidates[0]
 
 
 notebook = get_component("notebook")
