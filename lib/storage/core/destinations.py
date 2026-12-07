@@ -1,6 +1,6 @@
 # ==========================================
 # STORAGE MANAGER
-# DESTINATION MANAGER v1.2
+# DESTINATION MANAGER v1.3
 #
 # DESIGN:
 # - Allocate destinations by exact item properties.
@@ -82,6 +82,9 @@ def allocate_destinations(equipment_list, requests):
 
         equipment_id = equipment["id"]
         equipment_type = equipment["type"]
+
+        if equipment_type not in ("warehouse", "storage_bin"):
+            continue
 
         if equipment_type == "warehouse":
 
@@ -412,7 +415,7 @@ def allocate_destinations(equipment_list, requests):
     return results
 
 
-def get_destinations(outpost_id, items):
+def get_destinations(outpost_id, items, allowed_types=None):
 
     snapshot = get_inventory_snapshot()
 
@@ -439,7 +442,13 @@ def get_destinations(outpost_id, items):
     equipment_list = [
         equipment
         for equipment in snapshot.get("equipment", [])
-        if equipment.get("outpost_id") == outpost_id
+        if (
+            equipment.get("outpost_id") == outpost_id
+            and (
+                allowed_types is None
+                or equipment.get("type") in allowed_types
+            )
+        )
     ]
 
     requests = normalize_requests(items)
@@ -470,7 +479,8 @@ def get_destination(
     outpost_id,
     item_id,
     quantity,
-    properties=None
+    properties=None,
+    allowed_types=None
 ):
 
     result = get_destinations(
@@ -481,7 +491,8 @@ def get_destination(
                 "quantity": quantity,
                 "properties": properties,
             }
-        ]
+        ],
+        allowed_types
     )
 
     item_result = (

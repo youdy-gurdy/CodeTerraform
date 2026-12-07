@@ -1,6 +1,6 @@
 # ==========================================
 # STORAGE MANAGER
-# TRANSFER EXECUTOR v1.6
+# TRANSFER EXECUTOR v1.7
 #
 # DESIGN:
 # - Execute transfers through source and destination adapters.
@@ -856,6 +856,319 @@ def execute_transfer(
         shipment_verification_pending=is_supply_dock,
         review_required=False
     )
+
+
+def resolve_drone_station_destination(
+    source_id,
+    item_id,
+    quantity,
+    properties=None
+):
+
+    if properties is not None:
+
+        return None, make_result(
+            False,
+            "unsupported_source_properties",
+            "Drone Station transfer supports properties=None only",
+            source_id=source_id,
+            item_id=item_id,
+            properties=properties,
+            requested=quantity
+        )
+
+    try:
+
+        source = get_component(source_id)
+
+    except Exception as error:
+
+        return None, make_result(
+            False,
+            "source_read_error",
+            str(error),
+            source_id=source_id
+        )
+
+    if source is None:
+
+        return None, make_result(
+            False,
+            "source_missing",
+            "Drone Station source is unavailable",
+            source_id=source_id
+        )
+
+    source_adapter = get_source_adapter(source)
+
+    if source_adapter is None or source_adapter.name != "drone_station":
+
+        return None, make_result(
+            False,
+            "unsupported_source",
+            "Source is not a supported Drone Station",
+            source_id=source_id
+        )
+
+    try:
+
+        outpost = source.outpost
+        outpost_id = outpost.id if outpost is not None else None
+
+    except Exception as error:
+
+        return None, make_result(
+            False,
+            "source_outpost_read_error",
+            str(error),
+            source_id=source_id,
+            item_id=item_id
+        )
+
+    if not isinstance(outpost_id, str) or not outpost_id:
+
+        return None, make_result(
+            False,
+            "source_outpost_missing",
+            "Drone Station Outpost could not be resolved",
+            source_id=source_id,
+            item_id=item_id
+        )
+
+    source_error, source_details = validate_adapter(
+        source_adapter,
+        source,
+        item_id,
+        quantity,
+        None,
+        "source"
+    )
+
+    if source_error:
+        return None, source_error
+
+    try:
+
+        destination_result = get_destination(
+            outpost_id,
+            item_id,
+            quantity,
+            None,
+            ("warehouse",)
+        )
+
+    except Exception as error:
+
+        return None, make_result(
+            False,
+            "destination_manager_error",
+            str(error),
+            source_id=source_id,
+            outpost_id=outpost_id,
+            item_id=item_id,
+            requested=quantity
+        )
+
+    if not isinstance(destination_result, dict):
+
+        return None, make_result(
+            False,
+            "invalid_destination_result",
+            "Destination Manager returned an invalid result",
+            source_id=source_id,
+            outpost_id=outpost_id,
+            item_id=item_id,
+            requested=quantity
+        )
+
+    allocated = destination_result.get("allocated", 0)
+    unallocated = destination_result.get("unallocated", quantity)
+    destinations = destination_result.get("destinations", [])
+
+    if (
+        not isinstance(allocated, int)
+        or isinstance(allocated, bool)
+        or allocated <= 0
+    ):
+
+        return None, make_result(
+            False,
+            "destination_unavailable",
+            destination_result.get(
+                "reason",
+                "No Warehouse capacity available"
+            ),
+            source_id=source_id,
+            outpost_id=outpost_id,
+            item_id=item_id,
+            properties=None,
+            requested=quantity,
+            allocated=allocated,
+            unallocated=unallocated,
+            source_count=source_details.get("source_count")
+        )
+
+    if (
+        not isinstance(destinations, list)
+        or len(destinations) != 1
+    ):
+
+        return None, make_result(
+            False,
+            "invalid_destination_allocation",
+            "Expected exactly one Warehouse destination",
+            source_id=source_id,
+            outpost_id=outpost_id,
+            item_id=item_id,
+            requested=quantity,
+            allocated=allocated,
+            unallocated=unallocated
+        )
+
+    destination = destinations[0]
+
+    if destination.get("equipment_type") != "warehouse":
+
+        return None, make_result(
+            False,
+            "warehouse_destination_required",
+            "Drone Station transfer requires a Warehouse destination",
+            source_id=source_id,
+            outpost_id=outpost_id,
+            item_id=item_id,
+            requested=quantity,
+            allocated=allocated,
+            unallocated=unallocated,
+            destination=destination
+        )
+
+    destination_id = destination.get("equipment_id")
+
+    if not destination_id:
+
+        return None, make_result(
+            False,
+            "invalid_destination_equipment",
+            "Destination equipment ID is missing",
+            source_id=source_id,
+            outpost_id=outpost_id,
+            item_id=item_id,
+            requested=quantity,
+            allocated=allocated,
+            unallocated=unallocated
+        )
+
+    return {
+        "source_id": source_id,
+        "outpost_id": outpost_id,
+        "destination_id": destination_id,
+        "destination_type": "warehouse",
+        "item_id": item_id,
+        "properties": None,
+        "requested": quantity,
+        "allocated": allocated,
+        "unallocated": unallocated,
+        "destination_reason": destination_result.get("reason"),
+        "slot_index": destination.get("slot_index"),
+        "source_count": source_details.get("source_count"),
+    }, None
+
+
+def preflight_transfer_auto(
+    source_id,
+    item_id,
+    quantity,
+    properties=None
+):
+
+    if (
+        not isinstance(quantity, int)
+        or isinstance(quantity, bool)
+        or quantity <= 0
+    ):
+
+        return make_result(
+            False,
+            "invalid_quantity",
+            "Quantity must be a positive integer"
+        )
+
+    if (
+        not isinstance(source_id, str)
+        or not source_id
+        or not isinstance(item_id, str)
+        or not item_id
+    ):
+
+        return make_result(
+            False,
+            "invalid_request",
+            "Source and item IDs are required"
+        )
+
+    destination, destination_error = resolve_drone_station_destination(
+        source_id,
+        item_id,
+        quantity,
+        properties
+    )
+
+    if destination_error:
+        return destination_error
+
+    result = preflight_transfer(
+        source_id,
+        destination["destination_id"],
+        item_id,
+        destination["allocated"],
+        None
+    )
+
+    result.update(destination)
+
+    return result
+
+
+def execute_transfer_auto(
+    source_id,
+    item_id,
+    quantity,
+    properties=None
+):
+
+    preflight = preflight_transfer_auto(
+        source_id,
+        item_id,
+        quantity,
+        properties
+    )
+
+    if not preflight.get("success"):
+        return preflight
+
+    result = execute_transfer(
+        source_id,
+        preflight["destination_id"],
+        item_id,
+        preflight["allocated"],
+        None
+    )
+
+    result.update({
+        "source_id": source_id,
+        "outpost_id": preflight["outpost_id"],
+        "destination_id": preflight["destination_id"],
+        "destination_type": preflight["destination_type"],
+        "item_id": item_id,
+        "properties": None,
+        "requested": quantity,
+        "allocated": preflight["allocated"],
+        "unallocated": preflight["unallocated"],
+        "destination_reason": preflight["destination_reason"],
+        "slot_index": preflight["slot_index"],
+    })
+
+    return result
 
 
 def resolve_pioneer_destination(

@@ -1,6 +1,6 @@
 # ==========================================
 # STORAGE MANAGER
-# TRANSFER ADAPTERS v1.5
+# TRANSFER ADAPTERS v1.6
 #
 # DESIGN:
 # - Transfer exact item variants across supported equipment.
@@ -273,6 +273,110 @@ class PioneerSourceAdapter:
             quantity,
             properties,
             "exact"
+        )
+
+        return result, connection
+
+
+class DroneStationSourceAdapter:
+
+    name = "drone_station"
+
+    def supports(self, equipment):
+
+        return (
+            getattr(equipment, "type_id", None) == "drone_station"
+            and hasattr(equipment, "output")
+        )
+
+    def count(self, equipment, item_id, properties=None):
+
+        if properties is not None:
+            return 0
+
+        total = 0
+
+        for stack in equipment.output.stacks():
+
+            if (
+                stack.id == item_id
+                and stack.properties is None
+            ):
+                total += stack.count
+
+        return total
+
+    def validate(
+        self,
+        equipment,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        if properties is not None:
+
+            return False, "unsupported_source_properties", {
+                "item_id": item_id,
+                "properties": properties,
+            }
+
+        for stack in equipment.output.stacks():
+
+            if (
+                stack.id == item_id
+                and stack.count > 0
+                and stack.properties is not None
+            ):
+
+                return False, "ambiguous_source_properties", {
+                    "item_id": item_id,
+                    "properties": stack.properties,
+                }
+
+        source_count = self.count(
+            equipment,
+            item_id,
+            properties
+        )
+
+        if source_count < quantity:
+
+            return False, "insufficient_stock", {
+                "source_count": source_count,
+                "required": quantity,
+                "properties": None,
+            }
+
+        return True, "ok", {
+            "source_count": source_count,
+            "properties": None,
+        }
+
+    def transfer(
+        self,
+        source,
+        destination,
+        destination_id,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        if properties is not None:
+            return None, None
+
+        connection = source.output.connect(destination_id)
+
+        if connection.status != "ok":
+            return None, connection
+
+        if source.output.connected_id() != destination_id:
+            return None, connection
+
+        result = source.output.send(
+            item_id,
+            quantity
         )
 
         return result, connection
@@ -634,6 +738,7 @@ class WarehouseSourceAdapter:
 
 SOURCE_ADAPTERS = [
     BatteryChargerSourceAdapter(),
+    DroneStationSourceAdapter(),
     PioneerSourceAdapter(),
     SmelterSourceAdapter(),
     FabricatorSourceAdapter(),

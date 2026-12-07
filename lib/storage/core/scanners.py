@@ -1,6 +1,6 @@
 # ==========================================
 # STORAGE MANAGER
-# EQUIPMENT SCANNERS v1.1
+# EQUIPMENT SCANNERS v1.3
 #
 # DESIGN:
 # - Scan storage equipment and inventory.
