@@ -1,10 +1,13 @@
 # ==========================================
 # PRODUCTION
-# MANAGER CONTROLLER v1.1
+# MANAGER CONTROLLER v1.2
 #
 # DESIGN:
 # - Coordinate worker availability and production results.
+# - Reconcile dispatched requests against worker status.
 # ==========================================
+
+from production.manager.workers import is_worker_available
 
 
 def find_available_machine(
@@ -41,6 +44,29 @@ def find_available_machine(
     return None
 
 
+def release_worker(
+    machine_id,
+    active_requests,
+    reason
+):
+
+    if machine_id not in active_requests:
+        return
+
+    request = active_requests[machine_id]
+
+    print(
+        "WORKER RELEASED:",
+        machine_id,
+        "ITEM:",
+        request["item"],
+        "REASON:",
+        reason
+    )
+
+    del active_requests[machine_id]
+
+
 def process_results(
     comms,
     result_channel,
@@ -50,6 +76,10 @@ def process_results(
     receive_messages,
     manual_queue=None
 ):
+
+    # ----------------------------------
+    # 1. Process result messages
+    # ----------------------------------
 
     for message in receive_messages(
         comms,
@@ -69,6 +99,9 @@ def process_results(
             continue
 
         if status == "accepted":
+
+            request["accepted"] = True
+
             continue
 
         if status == "completed":
@@ -131,12 +164,10 @@ def process_results(
                 status_entry["data"] = data
                 status_entry["last_seen"] = cycle
 
-            del active_requests[machine_id]
-
-            print(
-                "WORKER RELEASED:",
+            release_worker(
                 machine_id,
-                "NEXT DISPATCH AVAILABLE"
+                active_requests,
+                "completed"
             )
 
             continue
@@ -149,7 +180,8 @@ def process_results(
                 message.get("message")
             )
 
-            request["failed"] = True
+            request["result_status"] = "failed"
+
             continue
 
         if status == "busy":
@@ -159,4 +191,48 @@ def process_results(
                 machine_id
             )
 
-            request["failed"] = True
+            request["result_status"] = "busy"
+
+    # ----------------------------------
+    # 2. Reconcile unconfirmed requests
+    # ----------------------------------
+
+    for machine_id, request in list(active_requests.items()):
+
+        if request.get("accepted"):
+            continue
+
+        status_entry = worker_status.get(machine_id)
+
+        if status_entry is None:
+            continue
+
+        # Ignore status received before this command was sent.
+        if status_entry.get("last_seen", 0) <= request.get(
+            "dispatch_cycle",
+            cycle
+        ):
+            continue
+
+        data = status_entry.get("data", {})
+
+        # The machine confirms that it owns this request.
+        if data.get("active_request") == request["request_id"]:
+
+            request["accepted"] = True
+
+            continue
+
+        # A fresh, completely idle status means the command
+        # was not accepted, or the worker has already returned
+        # to an idle state.
+        if is_worker_available(
+            data,
+            request["machine_type"]
+        ):
+
+            release_worker(
+                machine_id,
+                active_requests,
+                request.get("result_status", "not accepted")
+            )

@@ -1,6 +1,6 @@
 # ==========================================
 # PRODUCTION
-# DISPATCH v1.3
+# DISPATCH v1.4
 #
 # DESIGN:
 # - Select production tasks and dispatch validated production requests.
@@ -741,6 +741,8 @@ def dispatch_task(
         "expected_output": quantity,
         "destination_equipment": destination["equipment_id"],
         "pending_destination_check": False,
+        "dispatch_cycle": cycle,
+        "accepted": False,
     }
 
     if task.get("order_id") is not None:
