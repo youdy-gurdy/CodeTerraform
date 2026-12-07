@@ -1,6 +1,6 @@
 # ==========================================
 # SUPPLY DOCK MANAGER
-# MANAGER CONTROLLER v1.5
+# MANAGER CONTROLLER v1.9
 #
 # DESIGN:
 # - Manage Supply Docks across configured outposts.
@@ -13,6 +13,7 @@
 # - Monitor shared order completion.
 # - Recover existing dock orders after restart.
 # - Pass all managed docks to transfer reconciliation.
+# - Stop processing docks immediately after shared completion.
 # ==========================================
 
 from . import orders, inventory, planner, transfer
@@ -489,7 +490,7 @@ def run(get_component_fn, sleep_fn, settings):
     if comms is None:
         raise RuntimeError("Signal Bus unavailable")
 
-    print("=== SUPPLY DOCK MANAGER v1.8 ===")
+    print("=== SUPPLY DOCK MANAGER v1.9 ===")
     print("MANAGED OUTPOSTS:", normalized_ids)
     print("MANAGED DOCKS:", len(docks))
     print("FULL STOCK REQUIRED: ENABLED")
@@ -497,6 +498,7 @@ def run(get_component_fn, sleep_fn, settings):
     print("DOCK TRANSFER ORDER:", normalized_ids)
     print("AGGREGATE DOCK CARGO: ENABLED")
     print("SHARED ORDER RECHECK: ENABLED")
+    print("STOP ON SHARED COMPLETION: ENABLED")
 
     cycle = 0
     active_order = None
@@ -585,6 +587,26 @@ def run(get_component_fn, sleep_fn, settings):
                     settings,
                     sleep_fn
                 )
+
+                # Check global completion after each dock.
+                current_status = orders.get_order_status(
+                    orders_api,
+                    order_id,
+                    order_kind
+                )
+
+                if current_status == "completed":
+                    print(
+                        "SHARED ORDER COMPLETED DURING DOCK PROCESSING:",
+                        order_id
+                    )
+                    break
+
+                if current_status != "active":
+                    raise RuntimeError(
+                        "Order status changed during dock processing: "
+                        + str(current_status)
+                    )
 
             sleep_fn(settings["COMPLETION_POLL_INTERVAL"])
 

@@ -1,6 +1,6 @@
 # ==========================================
 # SUPPLY DOCK MANAGER
-# TRANSFER EXECUTION v1.5
+# TRANSFER EXECUTION v1.6
 #
 # DESIGN:
 # - Assign orders and execute planned transfers.
@@ -8,11 +8,17 @@
 # - Reconcile transfer state after acknowledgement timeouts.
 # - Retry safely when source stock is consumed by concurrent production.
 # - Defer the transfer plan when the order requirement is already filled.
-# - Recheck shared order cargo after zero-movement transfer failures.
+# - Recheck shared order state after zero-movement transfer failures.
+# - Reconcile no-active-order results before stopping the manager.
 # ==========================================
 
 from .inventory import get_inventory, get_source_count_by_id
-from .orders import find_order, get_order_id, get_value
+from .orders import (
+    find_order,
+    get_order_id,
+    get_order_status,
+    get_value
+)
 
 
 def send_message(comms, channel, payload):
@@ -192,7 +198,6 @@ def get_shared_order_remaining(
     ) or {}
 
     required_quantity = required.get(item_id)
-
     shipped_quantity = shipped.get(item_id, 0)
 
     if (
@@ -251,6 +256,89 @@ def get_shared_order_remaining(
     print("REMAINING:", remaining)
 
     return remaining
+
+
+def reconcile_zero_movement_result(
+    order_id,
+    item_id,
+    result_status,
+    orders_api,
+    docks
+):
+    print("=== ZERO-MOVEMENT TRANSFER RECONCILIATION ===")
+    print("ORDER:", order_id)
+    print("ITEM:", item_id)
+    print("RESULT STATUS:", result_status)
+
+    order = find_order(
+        orders_api,
+        order_id
+    )
+
+    if order is None:
+        raise RuntimeError(
+            "Transfer result could not be reconciled: "
+            "shared order was not found."
+        )
+
+    order_kind = get_value(
+        order,
+        "kind"
+    )
+
+    if order_kind not in ("weekly", "campaign"):
+        raise RuntimeError(
+            "Transfer result could not be reconciled: "
+            "invalid order kind."
+        )
+
+    status = get_order_status(
+        orders_api,
+        order_id,
+        order_kind
+    )
+
+    print("SHARED ORDER STATUS:", status)
+
+    if status == "completed":
+        print(
+            "TRANSFER DEFERRED: SHARED ORDER COMPLETED",
+            order_id
+        )
+        return False
+
+    if status != "active":
+        raise RuntimeError(
+            "Transfer result could not be reconciled: "
+            "order status is " + str(status)
+        )
+
+    remaining = get_shared_order_remaining(
+        orders_api,
+        order_id,
+        item_id,
+        docks
+    )
+
+    if remaining is None:
+        raise RuntimeError(
+            "Transfer result could not be reconciled: "
+            "shared order quantity is unavailable."
+        )
+
+    if remaining <= 0:
+        print(
+            "TRANSFER DEFERRED: SHARED ORDER REQUIREMENT FILLED",
+            "ITEM:",
+            item_id
+        )
+        return False
+
+    raise RuntimeError(
+        "Transfer returned no movement while the active "
+        "order still requires items. "
+        "REMAINING: " + str(remaining)
+    )
 
 
 def assign_order(
@@ -574,50 +662,42 @@ def execute_transfer(
 
     print("TRANSFER RESULT:", result)
 
-    if result.get("status") == "insufficient_stock":
+    result_status = result.get("status")
+
+    if result_status == "insufficient_stock":
         print("TRANSFER DEFERRED: SOURCE VALIDATION FAILED")
         print("SOURCE COUNT:", result.get("source_count"))
         print("REQUIRED:", result.get("required", quantity))
         return False
 
-    if result.get("status") == "quantity_exceeded":
+    if result_status == "quantity_exceeded":
         print(
             "TRANSFER DEFERRED: ORDER REQUIREMENT ALREADY FILLED"
         )
         return False
 
     if (
-        result.get("status") == "partial_or_unverified"
+        result_status == "partial_or_unverified"
         and result.get("moved") == 0
     ):
-        remaining = get_shared_order_remaining(
-            orders_api,
+        return reconcile_zero_movement_result(
             order_id,
             item_id,
+            result_status,
+            orders_api,
             docks
         )
 
-        if remaining is None:
-            raise RuntimeError(
-                "Zero-movement transfer failed and shared "
-                "order state could not be verified."
-            )
-
-        if remaining <= 0:
-            print(
-                "TRANSFER DEFERRED: SHARED ORDER ALREADY FILLED",
-                "ITEM:",
-                item_id
-            )
-            return False
-
-        raise RuntimeError(
-            "Zero-movement transfer failed while order still "
-            "requires items. "
-            "REMAINING: " + str(remaining)
+    if result_status == "no_active_order":
+        return reconcile_zero_movement_result(
+            order_id,
+            item_id,
+            result_status,
+            orders_api,
+            docks
         )
 
-    if result.get("status") != "accepted":
+    if result_status != "accepted":
         raise RuntimeError(
             "Transfer rejected: "
             + str(result.get("message"))

@@ -1,11 +1,12 @@
 # ==========================================
 # SUPPLY DOCK MANAGER
-# ORDER HANDLING v1.1
+# ORDER HANDLING v1.2
 #
 # DESIGN:
 # - Discover and prioritize globally available orders.
 # - Select orders independently of local inventory.
 # - Resolve order details and current status.
+# - Detect completed weekly orders after they leave the active list.
 # ==========================================
 
 def get_value(obj, key, default=None):
@@ -105,6 +106,10 @@ def get_campaign_status(orders_api, order_id):
 
 
 def get_weekly_status(orders_api, order_id):
+    for order in orders_api.completed_orders():
+        if get_order_id(order) == order_id:
+            return "completed"
+
     for order in orders_api.list_weekly_orders():
         if get_order_id(order) == order_id:
             if get_value(order, "status") == "completed":
