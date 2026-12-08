@@ -1,6 +1,6 @@
 # ==========================================
-# CONSTRUCTION CONTROLLER v1.2
-# Pioneer construction with unavailable-material job skipping
+# CONSTRUCTION CONTROLLER v1.3
+# Base cargo recovery and capacity-safe construction
 # ==========================================
 
 from .planner import (
@@ -24,6 +24,51 @@ from .power import (
     recover_battery,
     travel_with_reserve,
 )
+
+from storage.integrations.pioneer import (
+    deliver_cargo,
+    get_pioneer_cargo,
+)
+
+
+def return_cargo_to_base(pioneer, outpost_id):
+
+    result = deliver_cargo(
+        outpost_id,
+        pioneer_id=pioneer.id
+    )
+
+    if not result.get("success"):
+
+        print(
+            "Cargo return failed:",
+            result.get("status"),
+            result.get("message")
+        )
+
+        return False
+
+    remaining, status = get_pioneer_cargo(
+        pioneer
+    )
+
+    if status != "ok":
+
+        print("Cargo return verification failed:", status)
+        return False
+
+    if remaining:
+
+        print(
+            "Cargo return incomplete:",
+            remaining
+        )
+
+        return False
+
+    print("Cargo returned to base:", result.get("status"))
+
+    return True
 
 
 def inspect_job_state(blueprint, blueprint_id):
@@ -59,7 +104,7 @@ def run(
     excluded_blueprint_ids=None
 ):
 
-    print("=== CONSTRUCTION CONTROLLER V1.3 ===")
+    print("=== CONSTRUCTION CONTROLLER V1.4 ===")
     print("Pioneer:", pioneer.id)
     print("Outpost:", outpost_id)
 
@@ -92,6 +137,26 @@ def run(
     base_y = base_coords[1]
 
     print("Base coordinates:", base_x, base_y)
+
+    if not recover_battery(
+        pioneer,
+        outpost_id,
+        base_x,
+        base_y
+    ):
+
+        print("Construction aborted: initial battery recovery failed")
+        return False
+
+    print("Returning existing cargo to base")
+
+    if not return_cargo_to_base(
+        pioneer,
+        outpost_id
+    ):
+
+        print("Construction aborted: existing cargo could not be returned")
+        return False
 
     jobs = collect_pending_jobs(
         blueprint
@@ -134,16 +199,6 @@ def run(
         base_x,
         base_y
     )
-
-    if not recover_battery(
-        pioneer,
-        outpost_id,
-        base_x,
-        base_y
-    ):
-
-        print("Construction aborted: initial battery recovery failed")
-        return False
 
     executed_count = 0
     skipped_count = 0
@@ -393,5 +448,15 @@ def run(
         return False
 
     print("Pioneer returned to outpost")
+
+    print("Returning remaining cargo to base")
+
+    if not return_cargo_to_base(
+        pioneer,
+        outpost_id
+    ):
+
+        print("Construction completed, but cargo return failed")
+        return False
 
     return True

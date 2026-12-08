@@ -1,6 +1,6 @@
 # ==========================================
-# CONSTRUCTION MATERIALS v1.2
-# Global inventory sourcing with unavailable-job skipping
+# CONSTRUCTION MATERIALS v1.3
+# Global inventory sourcing with single-pass construction routing
 # ==========================================
 
 from storage.core.query import get_inventory_snapshot
@@ -521,20 +521,8 @@ def plan_batch(
             base_y
         )
 
-        last_source = transfers[-1]
-        route_start_x = last_source["x"]
-        route_start_y = last_source["y"]
-
-    else:
-
-        route_start_x = base_x
-        route_start_y = base_y
-
-    batch = optimize_route(
-        batch,
-        route_start_x,
-        route_start_y
-    )
+    # Keep the order from the initial construction route.
+    # Re-optimizing every material batch caused repeated route calculations.
 
     return {
         "success": True,

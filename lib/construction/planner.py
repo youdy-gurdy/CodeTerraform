@@ -1,7 +1,9 @@
 # ==========================================
-# CONSTRUCTION PLANNER v1.0
-# Fast nearest-neighbor construction route planning
+# CONSTRUCTION PLANNER v1.1
+# Spatial-grid nearest-neighbor route planning
 # ==========================================
+
+GRID_CELL_SIZE = 100
 
 
 def find_job(blueprint, blueprint_id):
@@ -74,6 +76,37 @@ def route_length(route, reference_x, reference_y):
     return total
 
 
+def build_spatial_grid(jobs):
+
+    grid = {}
+    max_cell_x = 0
+    max_cell_y = 0
+    min_cell_x = 0
+    min_cell_y = 0
+
+    for index, job in enumerate(jobs):
+
+        cell_x = int(job["x"] // GRID_CELL_SIZE)
+        cell_y = int(job["y"] // GRID_CELL_SIZE)
+
+        cell = (cell_x, cell_y)
+
+        grid.setdefault(cell, []).append(index)
+
+        if index == 0:
+            min_cell_x = cell_x
+            max_cell_x = cell_x
+            min_cell_y = cell_y
+            max_cell_y = cell_y
+        else:
+            min_cell_x = min(min_cell_x, cell_x)
+            max_cell_x = max(max_cell_x, cell_x)
+            min_cell_y = min(min_cell_y, cell_y)
+            max_cell_y = max(max_cell_y, cell_y)
+
+    return grid, min_cell_x, max_cell_x, min_cell_y, max_cell_y
+
+
 def nearest_neighbor(jobs, reference_x, reference_y):
 
     count = len(jobs)
@@ -81,47 +114,105 @@ def nearest_neighbor(jobs, reference_x, reference_y):
     if count == 0:
         return []
 
-    visited = [False] * count
-    route = []
+    grid, min_cell_x, max_cell_x, min_cell_y, max_cell_y = (
+        build_spatial_grid(jobs)
+    )
+
+    remaining_by_cell = {
+        cell: list(indices)
+        for cell, indices in grid.items()
+    }
 
     current_x = reference_x
     current_y = reference_y
 
-    for _ in range(count):
+    current_cell_x = int(current_x // GRID_CELL_SIZE)
+    current_cell_y = int(current_y // GRID_CELL_SIZE)
+
+    route = []
+
+    while len(route) < count:
 
         nearest_index = -1
         nearest_distance = None
 
-        for index in range(count):
+        max_radius = max(
+            abs(current_cell_x - min_cell_x),
+            abs(current_cell_x - max_cell_x),
+            abs(current_cell_y - min_cell_y),
+            abs(current_cell_y - max_cell_y)
+        )
 
-            if visited[index]:
-                continue
+        radius = 0
 
-            job = jobs[index]
+        # Always inspect the current cell and its immediate neighbors.
+        while radius <= max_radius and (
+            nearest_index == -1 or radius < 1
+        ):
 
-            dx = job["x"] - current_x
-            dy = job["y"] - current_y
+            for offset_x in range(-radius, radius + 1):
 
-            current_distance = dx * dx + dy * dy
+                for offset_y in range(-radius, radius + 1):
 
-            if (
-                nearest_index == -1
-                or current_distance < nearest_distance
-            ):
+                    if radius > 0 and (
+                        abs(offset_x) != radius
+                        and abs(offset_y) != radius
+                    ):
+                        continue
 
-                nearest_index = index
-                nearest_distance = current_distance
+                    cell = (
+                        current_cell_x + offset_x,
+                        current_cell_y + offset_y
+                    )
+
+                    indices = remaining_by_cell.get(cell)
+
+                    if not indices:
+                        continue
+
+                    for index in indices:
+
+                        job = jobs[index]
+
+                        dx = job["x"] - current_x
+                        dy = job["y"] - current_y
+
+                        current_distance = (
+                            dx * dx + dy * dy
+                        )
+
+                        if (
+                            nearest_index == -1
+                            or current_distance < nearest_distance
+                        ):
+
+                            nearest_index = index
+                            nearest_distance = current_distance
+
+            radius += 1
 
         if nearest_index == -1:
             break
 
         nearest = jobs[nearest_index]
-
-        visited[nearest_index] = True
         route.append(nearest)
+
+        selected_cell = (
+            int(nearest["x"] // GRID_CELL_SIZE),
+            int(nearest["y"] // GRID_CELL_SIZE)
+        )
+
+        selected_indices = remaining_by_cell[selected_cell]
+        selected_indices.remove(nearest_index)
+
+        if not selected_indices:
+            del remaining_by_cell[selected_cell]
 
         current_x = nearest["x"]
         current_y = nearest["y"]
+
+        current_cell_x = int(current_x // GRID_CELL_SIZE)
+        current_cell_y = int(current_y // GRID_CELL_SIZE)
 
     return route
 
