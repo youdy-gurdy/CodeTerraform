@@ -1,5 +1,5 @@
 # ==========================================
-# CONSTRUCTION POWER v1.1
+# CONSTRUCTION POWER v1.2
 # Battery-aware route execution and recovery
 # ==========================================
 
@@ -13,63 +13,25 @@ from .navigation import (
 
 DRIVE_WH_PER_METER = 0.1364
 BATTERY_MARGIN = 20
-ARRIVAL_DISTANCE = 2
+MAX_TRAVEL_ATTEMPTS = 2
 
 
-def get_distance(x1, y1, x2, y2):
+def get_required_energy(distance):
 
-    dx = x2 - x1
-    dy = y2 - y1
+    return (
+        distance * DRIVE_WH_PER_METER
+        + BATTERY_MARGIN
+    )
 
-    return (dx * dx + dy * dy) ** 0.5
 
+def get_return_energy(pioneer, base_x, base_y):
 
-def get_return_distance(x, y, base_x, base_y):
-
-    return get_distance(
-        x,
-        y,
+    return_distance = pioneer.nav.get_distance_to(
         base_x,
         base_y
     )
 
-
-def estimate_remaining_distance(
-    target_x,
-    target_y,
-    remaining_stops,
-    base_x,
-    base_y
-):
-
-    total = 0
-
-    previous_x = target_x
-    previous_y = target_y
-
-    for stop in remaining_stops:
-
-        stop_x = stop[0]
-        stop_y = stop[1]
-
-        total += get_distance(
-            previous_x,
-            previous_y,
-            stop_x,
-            stop_y
-        )
-
-        previous_x = stop_x
-        previous_y = stop_y
-
-    total += get_distance(
-        previous_x,
-        previous_y,
-        base_x,
-        base_y
-    )
-
-    return total
+    return get_required_energy(return_distance)
 
 
 def recover_battery(
@@ -88,9 +50,8 @@ def recover_battery(
 
     current_wh = pioneer.battery.wh()
 
-    return_energy = (
-        return_distance * DRIVE_WH_PER_METER
-        + BATTERY_MARGIN
+    return_energy = get_required_energy(
+        return_distance
     )
 
     if current_wh < return_energy:
@@ -130,6 +91,58 @@ def recover_battery(
     return True
 
 
+def can_complete_next_leg(
+    pioneer,
+    target_x,
+    target_y,
+    base_x,
+    base_y
+):
+
+    outbound_distance = pioneer.nav.get_distance_to(
+        target_x,
+        target_y
+    )
+
+    current_return_distance = pioneer.nav.get_distance_to(
+        base_x,
+        base_y
+    )
+
+    # Use the path-distance triangle inequality:
+    # target-to-base is bounded by target-to-current
+    # plus current-to-base.
+    required_distance = (
+        outbound_distance * 2
+        + current_return_distance
+    )
+
+    required_energy = get_required_energy(
+        required_distance
+    )
+
+    current_wh = pioneer.battery.wh()
+
+    print(
+        "Next leg distance estimate:",
+        round(required_distance, 1)
+    )
+
+    print(
+        "Next leg energy required:",
+        round(required_energy, 2),
+        "Wh"
+    )
+
+    print(
+        "Current battery:",
+        round(current_wh, 2),
+        "Wh"
+    )
+
+    return current_wh >= required_energy
+
+
 def travel_with_reserve(
     pioneer,
     target_x,
@@ -140,50 +153,131 @@ def travel_with_reserve(
     remaining_stops=None
 ):
 
-    remaining_stops = remaining_stops or []
+    # remaining_stops is retained for caller compatibility.
+    # Safety is evaluated one destination at a time using live navigation.
 
-    while True:
+    for attempt in range(MAX_TRAVEL_ATTEMPTS):
 
-        outbound_distance = pioneer.nav.get_distance_to(
-            target_x,
-            target_y
-        )
-
-        remaining_distance = estimate_remaining_distance(
+        if not can_complete_next_leg(
+            pioneer,
             target_x,
             target_y,
-            remaining_stops,
             base_x,
             base_y
-        )
+        ):
 
-        required_energy = (
-            outbound_distance + remaining_distance
-        ) * DRIVE_WH_PER_METER + BATTERY_MARGIN
+            print("Next leg exceeds available battery")
 
-        current_wh = pioneer.battery.wh()
+            if not recover_battery(
+                pioneer,
+                outpost_id,
+                base_x,
+                base_y
+            ):
+                return False
 
-        print(
-            "Planned route distance:",
-            round(outbound_distance + remaining_distance, 1)
-        )
+            if not can_complete_next_leg(
+                pioneer,
+                target_x,
+                target_y,
+                base_x,
+                base_y
+            ):
 
-        print(
-            "Required route energy:",
-            round(required_energy, 2),
-            "Wh"
-        )
+                print("Next leg cannot be completed with a full battery")
+                return False
 
-        print(
-            "Current battery:",
-            round(current_wh, 2),
-            "Wh"
-        )
+        reserve_state = {
+            "triggered": False,
+        }
 
-        if current_wh >= required_energy:
-            break
+        def check_return_reserve():
 
-        print("Remaining route exceeds current battery")
+            return_distance = pioneer.nav.get_distance_to(
+                base_x,
+                base_y
+            )
+
+            required_energy = get_required_energy(
+                return_distance
+            )
+
+            current_wh = pioneer.battery.wh()
+
+            if current_wh <= required_energy:
+
+                reserve_state["triggered"] = True
+
+                print(
+                    "Travel interrupted: return reserve reached",
+                    "Required:",
+                    round(required_energy, 2),
+                    "Available:",
+                    round(current_wh, 2)
+                )
+
+                return True
+
+            return False
+
+        if travel_to_location(
+            pioneer,
+            target_x,
+            target_y,
+            abort_check=check_return_reserve
+        ):
+
+            return_distance = pioneer.nav.get_distance_to(
+                base_x,
+                base_y
+            )
+
+            current_wh = pioneer.battery.wh()
+
+            return_energy = get_required_energy(
+                return_distance
+            )
+
+            print(
+                "Arrival battery:",
+                round(current_wh, 2),
+                "Wh"
+            )
+
+            print(
+                "Actual return reserve:",
+                round(return_energy, 2),
+                "Wh"
+            )
+
+            if current_wh >= return_energy:
+                return True
+
+            print("Return reserve verification failed")
+
+            recover_battery(
+                pioneer,
+                outpost_id,
+                base_x,
+                base_y
+            )
+
+            return False
+
+        if not reserve_state["triggered"]:
+
+            print("Navigation failed before reaching target")
+
+            recover_battery(
+                pioneer,
+                outpost_id,
+                base_x,
+                base_y
+            )
+
+            return False
+
+        print("Returning to base for battery recovery")
 
         if not recover_battery(
             pioneer,
@@ -193,90 +287,9 @@ def travel_with_reserve(
         ):
             return False
 
-        current_wh = pioneer.battery.wh()
+        if attempt + 1 >= MAX_TRAVEL_ATTEMPTS:
 
-        outbound_distance = pioneer.nav.get_distance_to(
-            target_x,
-            target_y
-        )
-
-        remaining_distance = estimate_remaining_distance(
-            target_x,
-            target_y,
-            remaining_stops,
-            base_x,
-            base_y
-        )
-
-        required_energy = (
-            outbound_distance + remaining_distance
-        ) * DRIVE_WH_PER_METER + BATTERY_MARGIN
-
-        if current_wh >= required_energy:
-            break
-
-        # The complete remaining route does not fit in one battery.
-        # Travel only when the next stop and return to base are feasible.
-        next_return_distance = get_return_distance(
-            target_x,
-            target_y,
-            base_x,
-            base_y
-        )
-
-        next_leg_energy = (
-            outbound_distance + next_return_distance
-        ) * DRIVE_WH_PER_METER + BATTERY_MARGIN
-
-        print(
-            "Next stop and return energy:",
-            round(next_leg_energy, 2),
-            "Wh"
-        )
-
-        if current_wh < next_leg_energy:
-
-            print("Battery insufficient for next stop and return")
+            print("Travel stopped after battery recovery")
             return False
 
-        # The next stop is safe, but the remaining itinerary
-        # will be reconsidered before the following stop.
-        break
-
-    if not travel_to_location(
-        pioneer,
-        target_x,
-        target_y
-    ):
-        return False
-
-    actual_return_distance = pioneer.nav.get_distance_to(
-        base_x,
-        base_y
-    )
-
-    current_wh = pioneer.battery.wh()
-
-    return_energy = (
-        actual_return_distance * DRIVE_WH_PER_METER
-        + BATTERY_MARGIN
-    )
-
-    print(
-        "Arrival battery:",
-        round(current_wh, 2),
-        "Wh"
-    )
-
-    print(
-        "Actual return reserve:",
-        round(return_energy, 2),
-        "Wh"
-    )
-
-    if current_wh < return_energy:
-
-        print("Return reserve verification failed")
-        return False
-
-    return True
+    return False

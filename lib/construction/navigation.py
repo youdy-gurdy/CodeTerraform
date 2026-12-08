@@ -1,5 +1,5 @@
 # ==========================================
-# CONSTRUCTION NAVIGATION v1.0
+# CONSTRUCTION NAVIGATION v1.1
 # Pioneer movement and stopping
 # ==========================================
 
@@ -10,14 +10,22 @@ from vehicle.navigation import (
 
 
 ARRIVAL_DISTANCE = 2
+RESERVE_CHECK_INTERVAL = 1
 
 
-def travel_to_location(pioneer, target_x, target_y):
+def travel_to_location(
+    pioneer,
+    target_x,
+    target_y,
+    abort_check=None
+):
 
     travel_to(
         pioneer,
         target_x,
-        target_y
+        target_y,
+        poll_interval=RESERVE_CHECK_INTERVAL,
+        abort_check=abort_check
     )
 
     distance = pioneer.nav.get_distance_to(
