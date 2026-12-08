@@ -509,6 +509,17 @@ while True:
             #    available machines
             # ----------------------------------
 
+            # Share one material snapshot across all manual tasks
+            # dispatched during this cycle.
+            manual_inventory = dict(inventory)
+
+            manual_inventory["material_totals"] = dict(
+                inventory.get("material_totals", {})
+            )
+
+            manual_inventory["smelter_recipes"] = SMELTER_RECIPES
+            manual_inventory["fabricator_recipes"] = FABRICATOR_RECIPES
+
             for machine in machines:
 
                 machine_id = machine["id"]
@@ -539,20 +550,6 @@ while True:
                         order["status"] = "cancelling"
 
                     else:
-
-                        manual_inventory = dict(inventory)
-
-                        manual_inventory["material_totals"] = dict(
-                            inventory.get("material_totals", {})
-                        )
-
-                        manual_inventory["smelter_recipes"] = (
-                            SMELTER_RECIPES
-                        )
-
-                        manual_inventory["fabricator_recipes"] = (
-                            FABRICATOR_RECIPES
-                        )
 
                         reserved_output = {}
 
