@@ -1,6 +1,6 @@
 # ==========================================
-# CONSTRUCTION MATERIALS v1.3
-# Global inventory sourcing with single-pass construction routing
+# CONSTRUCTION MATERIALS v1.5
+# Multi-variant cargo loading with live capacity checks
 # ==========================================
 
 from storage.core.query import get_inventory_snapshot
@@ -50,6 +50,118 @@ def get_cargo_item_count(pioneer, item_id):
         return None
 
     return counts.get(item_id, 0)
+
+
+def get_variant_space(pioneer, item_id, properties=None):
+
+    try:
+
+        space = pioneer.cargo.space_for(
+            item_id,
+            properties
+        )
+
+    except Exception as error:
+
+        return None, str(error)
+
+    if (
+        isinstance(space, bool)
+        or not isinstance(space, int)
+        or space < 0
+    ):
+
+        return None, (
+            "Invalid cargo space_for result: "
+            + str(space)
+        )
+
+    return space, None
+
+
+def get_empty_bin_count(pioneer):
+
+    try:
+
+        racks = pioneer.cargo.racks()
+
+        empty_count = 0
+
+        for rack in racks:
+
+            for bin_item in rack.bins:
+
+                if bin_item is None:
+                    empty_count += 1
+
+        return empty_count, None
+
+    except Exception as error:
+
+        return None, str(error)
+
+
+def get_loaded_jobs(pioneer, jobs):
+
+    counts, error = get_cargo_counts(
+        pioneer
+    )
+
+    if error is not None:
+        return None, None, error
+
+    executable = []
+    skipped = []
+
+    remaining = dict(counts)
+
+    for job in jobs:
+
+        item_id, required_count = get_job_requirement(
+            job
+        )
+
+        if required_count is None:
+
+            skipped.append({
+                "id": job["id"],
+                "item_id": item_id,
+                "required": 0,
+                "available": 0,
+                "reason": "invalid_requirement",
+            })
+
+            continue
+
+        if item_id is None or required_count == 0:
+
+            executable.append(job)
+            continue
+
+        available = remaining.get(
+            item_id,
+            0
+        )
+
+        if available < required_count:
+
+            skipped.append({
+                "id": job["id"],
+                "item_id": item_id,
+                "required": required_count,
+                "available": available,
+                "reason": "cargo_insufficient",
+            })
+
+            continue
+
+        remaining[item_id] = (
+            available - required_count
+        )
+
+        executable.append(job)
+
+    return executable, skipped, None
 
 
 def get_position(position):
@@ -122,8 +234,10 @@ def get_inventory_sources():
         return None, "Inventory scan failed"
 
     if snapshot.get("errors"):
-        return None, "Inventory scan contains errors: " + str(
-            snapshot["errors"]
+
+        return None, (
+            "Inventory scan contains errors: "
+            + str(snapshot["errors"])
         )
 
     sources = []
@@ -165,7 +279,9 @@ def get_inventory_sources():
             "materials": materials,
         })
 
-    nocturna_stacks = snapshot.get("nocturna_stacks")
+    nocturna_stacks = snapshot.get(
+        "nocturna_stacks"
+    )
 
     if nocturna_stacks is None:
         return None, "Nocturna stack data unavailable"
@@ -247,6 +363,7 @@ def get_job_requirement(job):
         or not isinstance(quantity, int)
         or quantity < 0
     ):
+
         return None, None
 
     return item_id, quantity
@@ -323,7 +440,11 @@ def allocate_sources(
             remaining -= quantity
 
         if remaining > 0:
-            return None, "Source allocation incomplete: " + item_id
+
+            return None, (
+                "Source allocation incomplete: "
+                + item_id
+            )
 
     return list(transfers_by_source.values()), None
 
@@ -396,12 +517,15 @@ def plan_batch(
 
     batch = []
     skipped_jobs = []
+
     total_to_load = 0
     blocked_reason = None
 
     for job in ordered_jobs:
 
-        item_id, required_count = get_job_requirement(job)
+        item_id, required_count = get_job_requirement(
+            job
+        )
 
         if required_count is None:
 
@@ -489,7 +613,10 @@ def plan_batch(
         return {
             "success": False,
             "status": "batch_blocked",
-            "message": blocked_reason or "No construction can be loaded",
+            "message": (
+                blocked_reason
+                or "No construction can be loaded"
+            ),
             "jobs": [],
             "transfers": [],
             "skipped_jobs": [],
@@ -539,40 +666,66 @@ def plan_batch(
     }
 
 
-def transfer_succeeded(result, quantity):
-
-    if not isinstance(result, dict):
-        return False
-
-    if not result.get("success"):
-        return False
-
-    if result.get("status") != "completed":
-        return False
-
-    if result.get("transfer_status") != "ok":
-        return False
-
-    if result.get("transfer_verified") is not True:
-        return False
-
-    moved = result.get("moved")
-
-    if (
-        isinstance(moved, bool)
-        or not isinstance(moved, int)
-    ):
-        return False
-
-    return moved == quantity
-
-
 def load_batch(pioneer, batch_plan, travel_to_source):
 
     if not batch_plan.get("success"):
         return False
 
+    load_skipped = []
+    total_moved = 0
+
+    empty_bins, bin_error = get_empty_bin_count(
+        pioneer
+    )
+
+    if bin_error is None:
+        print("Empty cargo bins:", empty_bins)
+    else:
+        print("Cargo bin inspection unavailable:", bin_error)
+
     for source in batch_plan.get("transfers", []):
+
+        # Avoid traveling to a source if none of its materials can fit.
+        possible_items = []
+
+        for item in source["items"]:
+
+            available_space, space_error = get_variant_space(
+                pioneer,
+                item["item_id"],
+                properties=None
+            )
+
+            if space_error is not None:
+
+                print(
+                    "Cargo capacity check failed:",
+                    item["item_id"],
+                    space_error
+                )
+
+                continue
+
+            if available_space > 0:
+                possible_items.append(item)
+
+        if not possible_items:
+
+            for item in source["items"]:
+
+                load_skipped.append({
+                    "item_id": item["item_id"],
+                    "reason": "no_variant_capacity",
+                    "requested": item["quantity"],
+                    "moved": 0,
+                })
+
+            print(
+                "Skipping material source: no compatible cargo space",
+                source["id"]
+            )
+
+            continue
 
         print(
             "Traveling to material source:",
@@ -597,64 +750,229 @@ def load_batch(pioneer, batch_plan, travel_to_source):
 
         print("Material source:", source["id"])
 
-        for item in source["items"]:
+        for item in possible_items:
 
             item_id = item["item_id"]
-            quantity = item["quantity"]
+            planned_quantity = item["quantity"]
+
+            # Re-check after every previous transfer because a transfer
+            # may have consumed one or more empty portable bins.
+            available_space, space_error = get_variant_space(
+                pioneer,
+                item_id,
+                properties=None
+            )
+
+            if space_error is not None:
+
+                print(
+                    "Skipping material: cargo capacity check failed",
+                    item_id,
+                    space_error
+                )
+
+                load_skipped.append({
+                    "item_id": item_id,
+                    "reason": "capacity_check_failed",
+                    "requested": planned_quantity,
+                    "moved": 0,
+                })
+
+                continue
+
+            request_quantity = min(
+                planned_quantity,
+                available_space
+            )
+
+            if request_quantity <= 0:
+
+                print(
+                    "Skipping material: no compatible cargo space",
+                    item_id
+                )
+
+                load_skipped.append({
+                    "item_id": item_id,
+                    "reason": "no_variant_capacity",
+                    "requested": planned_quantity,
+                    "moved": 0,
+                })
+
+                continue
 
             before_count = pioneer.cargo.count()
 
             print(
                 "Transferring:",
                 item_id,
-                quantity
+                request_quantity,
+                "(planned:",
+                planned_quantity,
+                "space:",
+                available_space,
+                ")"
             )
 
             result = execute_transfer(
                 source["id"],
                 pioneer.id,
                 item_id,
-                quantity,
+                request_quantity,
                 properties=None
             )
+
+            if not isinstance(result, dict):
+                result = {}
+
+            reported_moved = result.get("moved")
+
+            after_count = pioneer.cargo.count()
+            actual_delta = after_count - before_count
 
             print(
                 "Transfer result:",
                 result.get("status"),
+                result.get("transfer_status"),
                 result.get("message")
             )
 
-            if not transfer_succeeded(
-                result,
-                quantity
-            ):
+            if actual_delta < 0:
 
                 print(
-                    "Material transfer failed:",
+                    "Cargo count decreased during material transfer:",
                     item_id,
-                    result
+                    actual_delta
                 )
 
                 return False
 
-            after_count = pioneer.cargo.count()
+            if reported_moved is not None:
 
-            if after_count - before_count != quantity:
+                if (
+                    isinstance(reported_moved, bool)
+                    or not isinstance(reported_moved, int)
+                    or reported_moved < 0
+                ):
+
+                    print(
+                        "Invalid transfer moved count:",
+                        item_id,
+                        reported_moved
+                    )
+
+                    return False
+
+                if reported_moved != actual_delta:
+
+                    print(
+                        "Transfer movement could not be verified:",
+                        item_id,
+                        "API moved:",
+                        reported_moved,
+                        "Cargo delta:",
+                        actual_delta
+                    )
+
+                    return False
+
+                moved = reported_moved
+
+            else:
+
+                moved = actual_delta
+
+            if moved <= 0:
 
                 print(
-                    "Cargo verification failed:",
+                    "Material not loaded; continuing with other materials:",
                     item_id,
-                    "Expected:",
-                    quantity,
-                    "Actual:",
-                    after_count - before_count
+                    result.get("transfer_status"),
+                    result.get("transfer_message")
                 )
 
-                return False
+                load_skipped.append({
+                    "item_id": item_id,
+                    "reason": (
+                        result.get("transfer_status")
+                        or result.get("status")
+                        or "not_moved"
+                    ),
+                    "requested": request_quantity,
+                    "moved": 0,
+                })
+
+                continue
+
+            total_moved += moved
+
+            if moved < planned_quantity:
+
+                print(
+                    "Partial material load accepted:",
+                    item_id,
+                    "Moved:",
+                    moved,
+                    "Planned:",
+                    planned_quantity
+                )
+
+                load_skipped.append({
+                    "item_id": item_id,
+                    "reason": "partial_transfer",
+                    "requested": planned_quantity,
+                    "moved": moved,
+                })
+
+            else:
+
+                print(
+                    "Material load verified:",
+                    item_id,
+                    moved
+                )
+
+    executable_jobs, skipped_jobs, cargo_error = get_loaded_jobs(
+        pioneer,
+        batch_plan["jobs"]
+    )
+
+    if cargo_error is not None:
+
+        print(
+            "Construction job cargo verification failed:",
+            cargo_error
+        )
+
+        return False
+
+    # Mutate the existing list so the controller's batch_jobs reference
+    # receives the reduced, actually buildable job list.
+    batch_plan["jobs"][:] = executable_jobs
+
+    batch_plan["load_skipped_jobs"] = skipped_jobs
+    batch_plan["load_transfer_issues"] = load_skipped
+    batch_plan["planned_load"] = total_moved
+
+    for skipped in skipped_jobs:
+
+        print(
+            "Skipping job after cargo verification:",
+            skipped["id"],
+            skipped["item_id"],
+            "Required:",
+            skipped["required"],
+            "Available:",
+            skipped["available"]
+        )
 
     print(
         "Material loading completed:",
-        batch_plan.get("planned_load", 0)
+        total_moved,
+        "Executable jobs:",
+        len(executable_jobs),
+        "Skipped jobs:",
+        len(skipped_jobs)
     )
 
     return True

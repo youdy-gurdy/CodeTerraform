@@ -1,5 +1,5 @@
 # ==========================================
-# CONSTRUCTION CONTROLLER v1.3
+# CONSTRUCTION CONTROLLER v1.5
 # Base cargo recovery and capacity-safe construction
 # ==========================================
 
@@ -104,7 +104,7 @@ def run(
     excluded_blueprint_ids=None
 ):
 
-    print("=== CONSTRUCTION CONTROLLER V1.4 ===")
+    print("=== CONSTRUCTION CONTROLLER V1.5 ===")
     print("Pioneer:", pioneer.id)
     print("Outpost:", outpost_id)
 
@@ -293,6 +293,42 @@ def run(
 
             print("Construction stopped: material loading failed")
             return False
+
+        load_skipped_jobs = batch_plan.get(
+            "load_skipped_jobs",
+            []
+        )
+
+        for skipped_job in load_skipped_jobs:
+
+            blueprint_id = skipped_job["id"]
+
+            print(
+                "Skipping job: cargo could not be loaded",
+                blueprint_id,
+                skipped_job.get("item_id"),
+                "Required:",
+                skipped_job.get("required"),
+                "Available:",
+                skipped_job.get("available")
+            )
+
+            skipped_count += 1
+            processed_ids.append(blueprint_id)
+
+        if not batch_jobs:
+
+            print("No jobs in this batch could be loaded")
+
+            processed_set = set(processed_ids)
+
+            route = [
+                job
+                for job in route
+                if job["id"] not in processed_set
+            ]
+
+            continue
 
         for planned_job in batch_jobs:
 
