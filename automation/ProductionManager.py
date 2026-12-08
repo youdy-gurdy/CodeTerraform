@@ -509,16 +509,15 @@ while True:
             #    available machines
             # ----------------------------------
 
-            # Share one material snapshot across all manual tasks
-            # dispatched during this cycle.
-            manual_inventory = dict(inventory)
+            # Share one material snapshot across all dispatches this cycle.
+            dispatch_inventory = dict(inventory)
 
-            manual_inventory["material_totals"] = dict(
+            dispatch_inventory["material_totals"] = dict(
                 inventory.get("material_totals", {})
             )
 
-            manual_inventory["smelter_recipes"] = SMELTER_RECIPES
-            manual_inventory["fabricator_recipes"] = FABRICATOR_RECIPES
+            dispatch_inventory["smelter_recipes"] = SMELTER_RECIPES
+            dispatch_inventory["fabricator_recipes"] = FABRICATOR_RECIPES
 
             for machine in machines:
 
@@ -566,7 +565,7 @@ while True:
 
                         task = select_manual_task(
                             order,
-                            manual_inventory,
+                            dispatch_inventory,
                             equipment,
                             machine,
                             worker_status,
@@ -594,8 +593,8 @@ while True:
 
                                 for material, required in task["recipe_data"]["inputs"].items():
 
-                                    manual_inventory["material_totals"][material] = (
-                                        manual_inventory["material_totals"].get(material, 0)
+                                    dispatch_inventory["material_totals"][material] = (
+                                        dispatch_inventory["material_totals"].get(material, 0)
                                         - required * task["count"]
                                     )
 
@@ -614,7 +613,7 @@ while True:
 
                 # Bulk production keeps the existing 70% / 90% policy.
                 task = select_task(
-                    inventory,
+                    dispatch_inventory,
                     equipment,
                     machine,
                     SMELTER_ITEMS + FABRICATOR_BULK_ITEMS,
@@ -634,7 +633,7 @@ while True:
                 if machine_type == "fabricator":
 
                     stock_task = select_task(
-                        inventory,
+                        dispatch_inventory,
                         equipment,
                         machine,
                         FABRICATOR_STOCK_ITEMS,
@@ -677,6 +676,14 @@ while True:
                 pending_machine_ids.discard(machine_id)
 
                 if success:
+
+                    for material, required in task["recipe_data"]["inputs"].items():
+
+                        dispatch_inventory["material_totals"][material] = (
+                            dispatch_inventory["material_totals"].get(material, 0)
+                            - required * task["count"]
+                        )
+
                     dispatched_items.add(task["item"])
 
         # ----------------------------------
