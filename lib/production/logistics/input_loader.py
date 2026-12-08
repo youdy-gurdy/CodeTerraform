@@ -11,6 +11,8 @@
 from storage.core.query import get_inventory_snapshot
 from storage.logistics.transfer import execute_transfer
 
+from production.utils.transfer import transfer_succeeded
+
 
 def _find_item_sources(equipment_list, item_id):
 
@@ -46,25 +48,6 @@ def _find_item_sources(equipment_list, item_id):
         })
 
     return sources
-
-
-def _transfer_succeeded(result, quantity):
-
-    if not isinstance(result, dict):
-        return False
-
-    if not result.get("success"):
-        return False
-
-    if result.get("status") not in ("completed", "accepted"):
-        return False
-
-    moved = result.get("moved")
-
-    if isinstance(moved, bool) or not isinstance(moved, int):
-        return False
-
-    return moved == quantity
 
 
 def load_recipe_inputs(
@@ -232,7 +215,7 @@ def load_recipe_inputs(
                 amount
             )
 
-            if not _transfer_succeeded(result, amount):
+            if not transfer_succeeded(result, amount):
 
                 print(
                     "INPUT TRANSFER FAILED:",

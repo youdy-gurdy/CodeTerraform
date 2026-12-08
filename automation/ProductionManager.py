@@ -13,7 +13,6 @@
 from production.manager.inventory import (
     get_inventory,
     update_targets,
-    get_item_storage,
 )
 
 from production.manager.workers import (
@@ -270,7 +269,6 @@ def get_manual_signature(manual_queue):
 
 def is_machine_available(machine):
 
-    machine_id = machine["id"]
     machine_type = machine["type"]
 
     return (
