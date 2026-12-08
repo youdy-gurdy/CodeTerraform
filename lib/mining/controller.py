@@ -1,13 +1,13 @@
 # ==========================================
-# MINING CONTROLLER v1.3
-# Continuous mining cycle orchestration
+# MINING CONTROLLER v1.4
+# Continuous mining with industrial and heavy drills
 # ==========================================
 
 from vehicle.navigation import travel_to, return_to_base
 from vehicle.delivery import unload_cargo
 from vehicle.power import swap_batteries
 
-from .operations import mine_resources
+from .operations import mine_resources, get_drill_power_w
 from .site_selection import find_nearest_mining_site
 
 
@@ -18,6 +18,7 @@ BATTERY_HOLDER_MODULES = (
 )
 
 REQUIRED_BATTERIES = 4
+MINIMUM_DRILL_HARDNESS = 3
 
 
 def check_equipment(pioneer):
@@ -59,8 +60,24 @@ def check_equipment(pioneer):
             + str(battery_count)
         )
 
-    if "drill_module_industrial" not in module_ids:
-        missing.append("Industrial drill")
+    drill = None
+
+    try:
+        drill = pioneer.drill
+
+        if drill is None:
+            missing.append("Drill module")
+        else:
+            hardness = drill.hardness_limit()
+
+            if hardness < MINIMUM_DRILL_HARDNESS:
+                missing.append(
+                    "Industrial or heavy drill required; hardness limit: "
+                    + str(hardness)
+                )
+
+    except Exception as error:
+        missing.append("Drill unavailable: " + str(error))
 
     if missing:
         print("Equipment check failed")
@@ -70,9 +87,15 @@ def check_equipment(pioneer):
 
         return False
 
+    drill_power = get_drill_power_w(drill)
+    drill_speed = drill.speed_multiplier()
+
     print("Equipment check: OK")
     print("Battery holders:", len(battery_holder_slots))
     print("Portable batteries:", battery_count)
+    print("Drill hardness limit:", hardness)
+    print("Drill power:", drill_power, "W")
+    print("Drill speed multiplier:", drill_speed)
 
     return True
 
@@ -80,24 +103,28 @@ def check_equipment(pioneer):
 def run(pioneer, mine_x=None, mine_y=None, outpost_id=None, item_id=None):
 
     if item_id is not None:
+
         if outpost_id is None:
             print("Outpost ID required")
             return False
+
         mining_mode = "item"
 
     elif isinstance(mine_x, str) and isinstance(mine_y, str) and outpost_id is None:
+
         item_id = mine_x
         outpost_id = mine_y
         mining_mode = "item"
 
     elif mine_x is not None and mine_y is not None and outpost_id is not None:
+
         mining_mode = "coordinates"
 
     else:
         print("Invalid mining target")
         return False
 
-    print("=== CONTINUOUS MINING V1.2 ===")
+    print("=== CONTINUOUS MINING V1.4 ===")
     print("Pioneer:", pioneer.id)
     print("Outpost:", outpost_id)
 
@@ -161,7 +188,8 @@ def run(pioneer, mine_x=None, mine_y=None, outpost_id=None, item_id=None):
         mined, mining_start_wh, mining_end_wh = mine_resources(
             pioneer,
             base_x,
-            base_y
+            base_y,
+            item_id
         )
 
         mining_consumed = mining_start_wh - mining_end_wh
