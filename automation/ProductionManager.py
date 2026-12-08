@@ -519,6 +519,19 @@ while True:
             dispatch_inventory["smelter_recipes"] = SMELTER_RECIPES
             dispatch_inventory["fabricator_recipes"] = FABRICATOR_RECIPES
 
+            # Reserve materials for requests not yet accepted by workers.
+            for request in active_requests.values():
+
+                if request.get("accepted"):
+                    continue
+
+                for material, quantity in request.get("reserved_inputs", {}).items():
+
+                    dispatch_inventory["material_totals"][material] = (
+                        dispatch_inventory["material_totals"].get(material, 0)
+                        - quantity
+                    )
+
             for machine in machines:
 
                 machine_id = machine["id"]

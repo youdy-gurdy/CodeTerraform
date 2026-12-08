@@ -739,6 +739,10 @@ def dispatch_task(
         "item": item_id,
         "count": batch_count,
         "expected_output": quantity,
+        "reserved_inputs": {
+            material: required * batch_count
+            for material, required in recipe_data["inputs"].items()
+        },
         "destination_equipment": destination["equipment_id"],
         "pending_destination_check": False,
         "dispatch_cycle": cycle,
