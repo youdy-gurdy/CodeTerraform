@@ -1,6 +1,6 @@
 # ==========================================
-# CONSTRUCTION CONTROLLER v1.5
-# Base cargo recovery and capacity-safe construction
+# CONSTRUCTION CONTROLLER v1.6
+# Battery-aware construction and cargo recovery
 # ==========================================
 
 from .planner import (
@@ -104,7 +104,7 @@ def run(
     excluded_blueprint_ids=None
 ):
 
-    print("=== CONSTRUCTION CONTROLLER V1.5 ===")
+    print("=== CONSTRUCTION CONTROLLER V1.6 ===")
     print("Pioneer:", pioneer.id)
     print("Outpost:", outpost_id)
 
@@ -274,7 +274,48 @@ def run(
         print("Cargo capacity:", batch_plan["cargo_capacity"])
         print("Planned loading:", batch_plan["planned_load"])
 
+        source_stops = batch_plan.get(
+            "transfers",
+            []
+        )
+
+        source_cursor = 0
+
         def travel_to_source(source_x, source_y):
+
+            nonlocal source_cursor
+
+            source_index = source_cursor
+
+            for index in range(source_cursor, len(source_stops)):
+
+                source = source_stops[index]
+
+                if (
+                    source["x"] == source_x
+                    and source["y"] == source_y
+                ):
+
+                    source_index = index
+                    break
+
+            source_cursor = source_index + 1
+
+            remaining_stops = []
+
+            for source in source_stops[source_cursor:]:
+
+                remaining_stops.append((
+                    source["x"],
+                    source["y"]
+                ))
+
+            for job in batch_jobs:
+
+                remaining_stops.append((
+                    job["x"],
+                    job["y"]
+                ))
 
             return travel_with_reserve(
                 pioneer,
@@ -282,7 +323,8 @@ def run(
                 source_y,
                 base_x,
                 base_y,
-                outpost_id
+                outpost_id,
+                remaining_stops
             )
 
         if not load_batch(
@@ -330,7 +372,7 @@ def run(
 
             continue
 
-        for planned_job in batch_jobs:
+        for job_index, planned_job in enumerate(batch_jobs):
 
             blueprint_id = planned_job["id"]
 
@@ -400,13 +442,23 @@ def run(
                     processed_ids.append(blueprint_id)
                     continue
 
+            remaining_stops = []
+
+            for remaining_job in batch_jobs[job_index + 1:]:
+
+                remaining_stops.append((
+                    remaining_job["x"],
+                    remaining_job["y"]
+                ))
+
             if not travel_with_reserve(
                 pioneer,
                 target_x,
                 target_y,
                 base_x,
                 base_y,
-                outpost_id
+                outpost_id,
+                remaining_stops
             ):
 
                 print("Construction stopped: navigation or battery failure")
