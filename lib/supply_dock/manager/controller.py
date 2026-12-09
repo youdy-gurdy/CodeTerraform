@@ -1,6 +1,6 @@
 # ==========================================
 # SUPPLY DOCK MANAGER
-# MANAGER CONTROLLER v2.0
+# MANAGER CONTROLLER v2.1
 #
 # Coordinates order selection, dock assignment,
 # transfers, and shared order completion.
@@ -247,7 +247,7 @@ def run(get_component_fn, sleep_fn, settings):
     if comms is None:
         raise RuntimeError("Signal Bus unavailable")
 
-    print("=== SUPPLY DOCK MANAGER v2.0 ===")
+    print("=== SUPPLY DOCK MANAGER v2.1 ===")
     print("MANAGED OUTPOSTS:", normalized_ids)
     print("MANAGED DOCKS:", len(managed_docks))
     print("FULL STOCK REQUIRED: ENABLED")
@@ -347,7 +347,7 @@ def run(get_component_fn, sleep_fn, settings):
                     "Order disappeared: " + str(order_id)
                 )
 
-            docks.recover_or_assign_order(
+            all_docks_assigned = docks.recover_or_assign_order(
                 active_order,
                 managed_docks,
                 orders_api,
@@ -355,6 +355,10 @@ def run(get_component_fn, sleep_fn, settings):
                 settings,
                 sleep_fn
             )
+
+            if not all_docks_assigned:
+                sleep_fn(settings["POLL_INTERVAL"])
+                continue
 
             # Cache local planning scans for this cycle.
             # A selection snapshot takes precedence when available.

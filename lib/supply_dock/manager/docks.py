@@ -1,6 +1,6 @@
 # ==========================================
 # SUPPLY DOCK MANAGER
-# DOCK MANAGEMENT v1.0
+# DOCK MANAGEMENT v1.1
 #
 # Handles dock discovery, assignment, and state.
 # ==========================================
@@ -84,7 +84,6 @@ def get_current_dock_order_id(dock):
 def dock_is_ready(dock):
     return (
         dock.current_order() is None
-        and not dock.is_enabled()
         and dock.total() == 0
     )
 
@@ -213,11 +212,24 @@ def recover_or_assign_order(
                 + entry["dock_id"]
             )
 
+    all_assigned = True
+
     for entry in docks:
-        assign_order_to_dock(
+        assigned = assign_order_to_dock(
             order,
             entry,
             settings,
             comms,
             sleep_fn
         )
+
+        if not assigned:
+            all_assigned = False
+
+    if not all_assigned:
+        print(
+            "WAITING FOR ALL DOCKS TO ACCEPT ORDER:",
+            order_id
+        )
+
+    return all_assigned
