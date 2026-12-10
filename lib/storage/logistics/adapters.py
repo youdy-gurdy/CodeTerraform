@@ -1,6 +1,6 @@
 # ==========================================
 # STORAGE MANAGER
-# TRANSFER ADAPTERS v1.6
+# TRANSFER ADAPTERS v1.7
 #
 # DESIGN:
 # - Transfer exact item variants across supported equipment.
@@ -1319,8 +1319,86 @@ class WasteDisposalDestinationAdapter:
         )
 
 
+class EssenceLiquifierDestinationAdapter:
+
+    name = "essence_liquifier"
+
+    def supports(self, equipment):
+
+        return (
+            hasattr(equipment, "input")
+            and callable(getattr(equipment, "biome", None))
+            and callable(getattr(equipment, "essence_rate", None))
+            and callable(getattr(equipment, "yield_multiplier", None))
+            and callable(getattr(equipment, "stall_reason", None))
+        )
+
+    def count(self, equipment, item_id, properties=None):
+
+        return get_item_count(
+            equipment.input,
+            item_id,
+            properties
+        )
+
+    def validate(
+        self,
+        equipment,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        biome = equipment.biome()
+
+        if not biome:
+
+            return False, "no_biome", {
+                "biome": biome,
+                "item_id": item_id,
+                "properties": properties,
+            }
+
+        input_count = 0
+
+        for stack in equipment.input.stacks():
+
+            if stack.count > 0:
+                input_count += stack.count
+
+        available_space = 50 - input_count
+
+        if available_space < quantity:
+
+            return False, "destination_insufficient_space", {
+                "destination_count": self.count(
+                    equipment,
+                    item_id,
+                    properties
+                ),
+                "input_count": input_count,
+                "destination_capacity": 50,
+                "destination_space": available_space,
+                "required": quantity,
+                "properties": properties,
+            }
+
+        return True, "ok", {
+            "destination_count": self.count(
+                equipment,
+                item_id,
+                properties
+            ),
+            "input_count": input_count,
+            "destination_capacity": 50,
+            "destination_space": available_space,
+            "biome": biome,
+        }
+
+
 DESTINATION_ADAPTERS = [
     WasteDisposalDestinationAdapter(),
+    EssenceLiquifierDestinationAdapter(),
     SupplyDockDestinationAdapter(),
     BatteryChargerDestinationAdapter(),
     PioneerDestinationAdapter(),
