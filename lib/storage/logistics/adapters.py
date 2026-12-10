@@ -588,6 +588,7 @@ class InventorySourceAdapter:
             and hasattr(equipment, "get_slots")
             and hasattr(equipment, "count")
             and hasattr(equipment, "space_for")
+            and hasattr(equipment, "transfer_to")
             and not hasattr(equipment, "cargo")
         )
 
@@ -635,16 +636,15 @@ class InventorySourceAdapter:
         properties=None
     ):
 
-        if not hasattr(destination, "input"):
-            return None, None
-
-        return transfer_input(
-            destination.input,
-            source.id,
+        result = source.transfer_to(
+            destination_id,
             item_id,
             quantity,
-            properties
+            properties,
+            "exact"
         )
+
+        return result, None
 
 
 class WarehouseSourceAdapter:
