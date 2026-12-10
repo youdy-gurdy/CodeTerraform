@@ -1,5 +1,5 @@
 # ==========================================
-# MINING CONTROLLER v1.4
+# MINING CONTROLLER v1.5
 # Continuous mining with industrial and heavy drills
 # ==========================================
 
@@ -52,9 +52,9 @@ def check_equipment(pioneer):
         for slot in battery_holder_slots
     )
 
-    if battery_count != REQUIRED_BATTERIES:
+    if battery_count < REQUIRED_BATTERIES:
         missing.append(
-            "Portable batteries: expected "
+            "Portable batteries: expected at least "
             + str(REQUIRED_BATTERIES)
             + ", found "
             + str(battery_count)
@@ -124,7 +124,7 @@ def run(pioneer, mine_x=None, mine_y=None, outpost_id=None, item_id=None):
         print("Invalid mining target")
         return False
 
-    print("=== CONTINUOUS MINING V1.4 ===")
+    print("=== CONTINUOUS MINING V1.5 ===")
     print("Pioneer:", pioneer.id)
     print("Outpost:", outpost_id)
 
