@@ -309,28 +309,40 @@ def reconcile_transfer_timeout(
     print("SHIPPED AFTER:", shipped_after)
     print("SHIPPED INCREASE:", shipped_delta)
 
-    movement_observed = (
-        (source_delta is not None and source_delta > 0)
-        or (dock_delta is not None and dock_delta > 0)
-        or (shipped_delta is not None and shipped_delta > 0)
-    )
+    if dock_delta is None or shipped_delta is None:
+        print("DELIVERY STATUS UNAVAILABLE")
+        return None
 
-    print("MOVEMENT EVIDENCE:", movement_observed)
+    delivered_quantity = dock_delta + shipped_delta
 
-    if movement_observed:
+    print("OBSERVED DELIVERED:", delivered_quantity)
+    print("REQUESTED:", requested)
+
+    if delivered_quantity >= requested:
         print(
-            "TRANSFER MAY HAVE EXECUTED. "
-            "AUTOMATIC RETRY BLOCKED."
-        )
-    else:
-        print(
-            "NO TRANSFER MOVEMENT CONFIRMED. "
-            "AUTOMATIC RETRY BLOCKED."
+            "TRANSFER VERIFIED WITHOUT ACK:",
+            order_id,
+            item_id,
+            delivered_quantity
         )
 
-    raise RuntimeError(
-        "Transfer acknowledgement timeout. "
-        "State reconciliation completed. "
-        "Automatic retry is disabled. "
-        "Inspect order, dock and source inventory before restarting."
+        return {
+            "action": "deliver",
+            "order_id": order_id,
+            "source_id": source_id,
+            "item_id": item_id,
+            "properties": properties,
+            "requested": requested,
+            "status": "accepted",
+            "moved": requested,
+            "reconciled": True
+        }
+
+    print(
+        "TRANSFER IN PROGRESS:",
+        delivered_quantity,
+        "/",
+        requested
     )
+
+    return None

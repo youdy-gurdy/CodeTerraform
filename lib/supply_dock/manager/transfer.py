@@ -197,8 +197,8 @@ def execute_transfer(
         transfer_match
     )
 
-    if result is None:
-        return reconcile_transfer_timeout(
+    while result is None:
+        result = reconcile_transfer_timeout(
             order_id,
             source_id,
             item_id,
@@ -213,6 +213,27 @@ def execute_transfer(
             result_channel,
             pending_results,
             outpost_ids
+        )
+
+        if result is not None:
+            break
+
+        print(
+            "TRANSFER STILL IN PROGRESS:",
+            order_id,
+            item_id
+        )
+
+        result = wait_for_result(
+            comms,
+            result_channel,
+            pending_results,
+            "deliver",
+            order_id,
+            result_timeout_cycles,
+            poll_interval,
+            sleep_fn,
+            transfer_match
         )
 
     print("TRANSFER RESULT:", result)
