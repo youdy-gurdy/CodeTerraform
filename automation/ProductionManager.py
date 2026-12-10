@@ -1,10 +1,9 @@
 # ==========================================
-# PRODUCTION MANAGER v1.5
+# PRODUCTION MANAGER v1.7
 #
 # DESIGN:
 # - Manage production for one configured factory.
-# - Select tasks only when a machine becomes available
-#   or relevant inventory/order state changes.
+# - Evaluate every available machine each cycle.
 # - Keep worker monitoring independent from task selection.
 # - Fall back to automatic production when a manual order
 #   cannot currently be produced.
@@ -43,7 +42,7 @@ from production.manager.recipes import load_recipes
 
 
 # Change this value for each Production Manager.
-FACTORY_KEY = "outpost_6"
+FACTORY_KEY = "outpost_8"
 
 
 POLL_INTERVAL = 1
@@ -52,8 +51,8 @@ HEARTBEAT_TIMEOUT = 30
 START_THRESHOLD = 0.70
 STOP_THRESHOLD = 0.90
 
-STOCK_START_THRESHOLD = 0.025
-STOCK_STOP_THRESHOLD = 0.05
+STOCK_START_THRESHOLD = 0.1
+STOCK_STOP_THRESHOLD = 0.2
 
 SMELTER_CAPACITY = 50
 
@@ -188,92 +187,16 @@ destination_retry_after = {}
 
 manual_queue = []
 
-pending_machine_ids = set()
-previous_machine_availability = {}
-
-last_inventory_signature = None
-last_manual_signature = None
-
 request_counter = 0
 order_counter = 0
 cycle = 0
 
 
-def get_inventory_signature(inventory):
-
-    material_totals = inventory.get(
-        "material_totals",
-        {}
-    )
-
-    equipment = inventory.get(
-        "equipment",
-        []
-    )
-
-    materials = tuple(
-        sorted(
-            [
-                (str(item_id), count)
-                for item_id, count in material_totals.items()
-            ],
-            key=lambda entry: entry[0]
-        )
-    )
-
-    equipment_state = []
-
-    for entry in equipment:
-
-        equipment_id = entry.get("id")
-
-        for stack in entry.get("stacks", []):
-
-            equipment_state.append((
-                str(equipment_id),
-                str(stack.get("item_id")),
-                stack.get("count", 0),
-                stack.get("capacity", 0),
-            ))
-
-    equipment_state.sort(
-        key=lambda entry: (
-            entry[0],
-            entry[1]
-        )
-    )
-
-    return (
-        materials,
-        tuple(equipment_state)
-    )
-
-
-def get_manual_signature(manual_queue):
-
-    signature = []
-
-    for order in manual_queue:
-
-        signature.append((
-            order.get("order_id"),
-            order.get("item"),
-            order.get("cancelled"),
-            order.get("status"),
-            order.get("planned_quantity"),
-            order.get("delivered_quantity"),
-        ))
-
-    return tuple(signature)
-
-
 def is_machine_available(machine):
-
-    machine_type = machine["type"]
 
     return (
         find_available_machine(
-            machine_type,
+            machine["type"],
             [machine],
             active_requests,
             worker_status,
@@ -283,7 +206,7 @@ def is_machine_available(machine):
     )
 
 
-print("=== PRODUCTION MANAGER v1.6 ===")
+print("=== PRODUCTION MANAGER v1.7 ===")
 print("FACTORY:", FACTORY_KEY)
 print("OUTPOST:", OUTPOST_ID)
 print("SMELTER ITEMS:", len(SMELTER_ITEMS))
@@ -365,42 +288,15 @@ while True:
             active_requests
         )
 
-        manual_signature = get_manual_signature(
-            manual_queue
-        )
-
-        manual_changed = (
-            manual_signature != last_manual_signature
-        )
-
-        last_manual_signature = manual_signature
-
         # ----------------------------------
-        # 4. Read inventory
+        # 4. Read inventory and update targets
         # ----------------------------------
 
         inventory = get_inventory(OUTPOST_ID)
 
         if inventory is not None:
 
-            equipment = inventory.get(
-                "equipment",
-                []
-            )
-
-            inventory_signature = get_inventory_signature(
-                inventory
-            )
-
-            inventory_changed = (
-                inventory_signature != last_inventory_signature
-            )
-
-            last_inventory_signature = inventory_signature
-
-            # ----------------------------------
-            # 5. Update production targets
-            # ----------------------------------
+            equipment = inventory["equipment"]
 
             update_targets(
                 equipment,
@@ -414,7 +310,7 @@ while True:
             )
 
             # ----------------------------------
-            # 6. Discover available machines
+            # 5. Discover machines
             # ----------------------------------
 
             machines = get_equipment(
@@ -423,93 +319,16 @@ while True:
                 get_component
             )
 
-            available_machine_ids = set()
-
-            for machine in machines:
-
-                machine_id = machine["id"]
-
-                available = is_machine_available(
-                    machine
-                )
-
-                available_machine_ids.add(machine_id)
-
-                was_available = previous_machine_availability.get(
-                    machine_id,
-                    False
-                )
-
-                # A newly available machine needs a task decision.
-                if available and not was_available:
-                    pending_machine_ids.add(machine_id)
-
-                previous_machine_availability[machine_id] = (
-                    available
-                )
-
-            # Remove machines that are no longer managed.
-            for machine_id in list(previous_machine_availability.keys()):
-
-                if machine_id not in available_machine_ids:
-
-                    del previous_machine_availability[machine_id]
-                    pending_machine_ids.discard(machine_id)
-
-            # Inventory changes can make previously impossible
-            # production tasks possible.
-            if inventory_changed:
-
-                for machine in machines:
-
-                    if is_machine_available(machine):
-                        pending_machine_ids.add(
-                            machine["id"]
-                        )
-
-            # Manual order changes require reevaluation.
-            if manual_changed:
-
-                for machine in machines:
-
-                    if is_machine_available(machine):
-                        pending_machine_ids.add(
-                            machine["id"]
-                        )
-
-            # Retry destination failures after their cooldown.
-            cooldown_ready = False
-
-            for retry_cycle in destination_retry_after.values():
-
-                if cycle >= retry_cycle:
-                    cooldown_ready = True
-                    break
-
-            if cooldown_ready:
-
-                for machine in machines:
-
-                    if is_machine_available(machine):
-                        pending_machine_ids.add(
-                            machine["id"]
-                        )
-
             # ----------------------------------
-            # 7. Prepare dispatched item list
+            # 6. Prepare dispatched item list
             # ----------------------------------
 
-            dispatched_items = set()
+            dispatched_items = {
+                request["item"]
+                for request in active_requests.values()
+            }
 
-            for request in active_requests.values():
-                dispatched_items.add(request["item"])
-
-            # ----------------------------------
-            # 8. Select tasks only for pending
-            #    available machines
-            # ----------------------------------
-
-            # Share one material snapshot across all dispatches this cycle.
+            # Share one material snapshot across all dispatches.
             dispatch_inventory = dict(inventory)
 
             dispatch_inventory["material_totals"] = dict(
@@ -519,39 +338,39 @@ while True:
             dispatch_inventory["smelter_recipes"] = SMELTER_RECIPES
             dispatch_inventory["fabricator_recipes"] = FABRICATOR_RECIPES
 
-            # Reserve materials for requests not yet accepted by workers.
+            # Reserve inputs for requests not yet accepted.
             for request in active_requests.values():
 
                 if request.get("accepted"):
                     continue
 
-                for material, quantity in request.get("reserved_inputs", {}).items():
+                for material, quantity in request.get(
+                    "reserved_inputs",
+                    {}
+                ).items():
 
                     dispatch_inventory["material_totals"][material] = (
                         dispatch_inventory["material_totals"].get(material, 0)
                         - quantity
                     )
 
+            # ----------------------------------
+            # 7. Evaluate every available machine
+            # ----------------------------------
+
             for machine in machines:
 
                 machine_id = machine["id"]
                 machine_type = machine["type"]
 
-                if machine_id not in pending_machine_ids:
-                    continue
-
                 if not is_machine_available(machine):
-                    pending_machine_ids.discard(machine_id)
                     continue
 
                 # ----------------------------------
                 # Manual orders have priority.
-                # If the manual order cannot currently
-                # be produced, fall through to automatic
-                # production instead of idling the machine.
+                # Fall back to automatic production
+                # when the manual order cannot run.
                 # ----------------------------------
-
-                manual_task_dispatched = False
 
                 if manual_queue:
 
@@ -567,14 +386,15 @@ while True:
 
                         for request in active_requests.values():
 
-                            if request.get("order_id") == order["order_id"]:
+                            if request.get("order_id") != order["order_id"]:
+                                continue
 
-                                item_id = request["item"]
+                            item_id = request["item"]
 
-                                reserved_output[item_id] = (
-                                    reserved_output.get(item_id, 0)
-                                    + request["expected_output"]
-                                )
+                            reserved_output[item_id] = (
+                                reserved_output.get(item_id, 0)
+                                + request["expected_output"]
+                            )
 
                         task = select_manual_task(
                             order,
@@ -604,27 +424,26 @@ while True:
 
                             if success:
 
-                                for material, required in task["recipe_data"]["inputs"].items():
+                                for material, required in task[
+                                    "recipe_data"
+                                ]["inputs"].items():
 
-                                    dispatch_inventory["material_totals"][material] = (
-                                        dispatch_inventory["material_totals"].get(material, 0)
+                                    dispatch_inventory["material_totals"][
+                                        material
+                                    ] = (
+                                        dispatch_inventory[
+                                            "material_totals"
+                                        ].get(material, 0)
                                         - required * task["count"]
                                     )
 
                                 order["status"] = "in_progress"
-
-                                pending_machine_ids.discard(machine_id)
-
-                                manual_task_dispatched = True
-
-                if manual_task_dispatched:
-                    continue
+                                continue
 
                 # ----------------------------------
                 # Automatic production
                 # ----------------------------------
 
-                # Bulk production keeps the existing 70% / 90% policy.
                 task = select_task(
                     dispatch_inventory,
                     equipment,
@@ -642,7 +461,7 @@ while True:
                     STOP_THRESHOLD
                 )
 
-                # Fabricator stock uses a separate 5% / 15% hysteresis.
+                # Fabricator stock uses separate thresholds.
                 if machine_type == "fabricator":
 
                     stock_task = select_task(
@@ -669,8 +488,6 @@ while True:
                         task = stock_task
 
                 if task is None:
-
-                    pending_machine_ids.discard(machine_id)
                     continue
 
                 success, request_counter = dispatch_task(
@@ -686,21 +503,22 @@ while True:
                     request_counter
                 )
 
-                pending_machine_ids.discard(machine_id)
+                if not success:
+                    continue
 
-                if success:
+                for material, required in task[
+                    "recipe_data"
+                ]["inputs"].items():
 
-                    for material, required in task["recipe_data"]["inputs"].items():
+                    dispatch_inventory["material_totals"][material] = (
+                        dispatch_inventory["material_totals"].get(material, 0)
+                        - required * task["count"]
+                    )
 
-                        dispatch_inventory["material_totals"][material] = (
-                            dispatch_inventory["material_totals"].get(material, 0)
-                            - required * task["count"]
-                        )
-
-                    dispatched_items.add(task["item"])
+                dispatched_items.add(task["item"])
 
         # ----------------------------------
-        # 9. Status logging
+        # 8. Status logging
         # ----------------------------------
 
         if cycle % LOG_STATUS_INTERVAL == 0:
@@ -711,7 +529,6 @@ while True:
                 "WORKERS =", len(worker_status),
                 "TARGETS =", len(target_items),
                 "ACTIVE =", len(active_requests),
-                "PENDING MACHINES =", len(pending_machine_ids),
                 "MANUAL QUEUE =", len(manual_queue)
             )
 
@@ -733,9 +550,7 @@ while True:
             for item_id in target_items:
                 print("PRODUCTION TARGET:", item_id)
 
-            for machine_id in active_requests:
-
-                request = active_requests[machine_id]
+            for machine_id, request in active_requests.items():
 
                 print(
                     "ACTIVE MACHINE:",
