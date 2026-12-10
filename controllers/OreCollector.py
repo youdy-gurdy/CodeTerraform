@@ -1,10 +1,14 @@
 # ==========================================
-# ORE COLLECTOR v1.0
-# Automated collecting, delivery and charging
+# ORE COLLECTOR v1.3
+# Automated collecting, charging and
+# capacity-gated delivery
 # ==========================================
 
-DRILL_ID = "mining_drill_1"
-OUTPOST_ID = "outpost_7"
+from storage.core.destinations import get_destination
+
+
+DRILL_ID = "mining_drill_ind_1"
+OUTPOST_ID = "outpost_8"
 
 THROTTLE = 1
 POLL_INTERVAL = 5
@@ -26,6 +30,40 @@ def get_material_count(drone):
     return drone.cargo.contents().get(ITEM_ID, 0)
 
 
+def get_stack_value(stack, key, default=None):
+
+    try:
+        return getattr(stack, key)
+    except Exception:
+        return default
+
+
+def get_station_material_count(station):
+
+    try:
+        stacks = station.output.stacks()
+
+    except Exception:
+        return None
+
+    total = 0
+
+    for stack in stacks:
+
+        item_id = get_stack_value(stack, "id")
+        count = get_stack_value(stack, "count", 0)
+
+        if item_id != ITEM_ID:
+            continue
+
+        if not isinstance(count, int) or count < 0:
+            return None
+
+        total += count
+
+    return total
+
+
 def resolve_components():
 
     global STATION_ID
@@ -34,8 +72,8 @@ def resolve_components():
 
     drill = get_component(DRILL_ID)
 
-    if drill is None or drill.type_id != "mining_drill":
-        print("INVALID DRILL:", DRILL_ID)
+    if drill is None:
+        print("DRILL NOT FOUND:", DRILL_ID)
         return None, None, None
 
     site = drill.site()
@@ -134,8 +172,13 @@ def go_to_drill(drone):
     if drone.current_drill() == DRILL_ID:
         return True
 
-    if drone.current_station() == STATION_ID:
-        drone.undock()
+    if drone.current_station():
+
+        result = drone.undock()
+
+        if result.status != "ok":
+            print("UNDOCK FAILED:", result.status)
+            return False
 
     action = drone.go_to_drill(DRILL_ID)
 
@@ -166,6 +209,143 @@ def load_material(drone, drill):
     return result.moved
 
 
+def go_to_service_station(drone):
+
+    if drone.current_station() == SERVICE_STATION_ID:
+        return True
+
+    action = drone.go_to_station(SERVICE_STATION_ID)
+
+    if action.status != "ok":
+        print("SERVICE STATION TRAVEL FAILED:", action.status)
+        return False
+
+    drone.set_throttle(THROTTLE)
+
+    return wait_for_service_station(drone)
+
+
+def charge_at_service_station(drone, service_station):
+
+    if not go_to_service_station(drone):
+        return False
+
+    print("WAITING FOR CHARGE:", drone.id)
+
+    drone.set_status("Waiting for battery charge")
+
+    while True:
+
+        if drone.id not in service_station.get_docked():
+            sleep(POLL_INTERVAL)
+            continue
+
+        charge_info = service_station.status(drone.id)
+
+        if not isinstance(charge_info, dict):
+            sleep(POLL_INTERVAL)
+            continue
+
+        battery_wh = charge_info.get("battery_wh")
+        capacity_wh = charge_info.get("capacity_wh")
+
+        if (
+            not isinstance(battery_wh, (int, float))
+            or not isinstance(capacity_wh, (int, float))
+            or capacity_wh <= 0
+        ):
+            print("INVALID BATTERY STATUS")
+            return False
+
+        if battery_wh >= capacity_wh:
+            print("CHARGE COMPLETED")
+            drone.set_status("Battery fully charged")
+            return True
+
+        sleep(POLL_INTERVAL)
+
+
+def undock_after_charge(drone):
+
+    if drone.current_station() != SERVICE_STATION_ID:
+        return True
+
+    result = drone.undock()
+
+    if result.status != "ok":
+        print("SERVICE STATION UNDOCK FAILED:", result.status)
+        return False
+
+    drone.set_status("Undocked - checking warehouse capacity")
+
+    while drone.current_station() == SERVICE_STATION_ID:
+
+        if is_drone_stalled(drone):
+            print("UNDOCK STOPPED:", drone.status())
+            return False
+
+        sleep(POLL_INTERVAL)
+
+    return True
+
+
+def has_warehouse_capacity(drone, station):
+
+    cargo_count = get_material_count(drone)
+
+    if cargo_count <= 0:
+        return True
+
+    station_count = get_station_material_count(station)
+
+    if station_count is None:
+        return False
+
+    required_count = cargo_count + station_count
+
+    try:
+
+        result = get_destination(
+            OUTPOST_ID,
+            ITEM_ID,
+            required_count,
+            None,
+            ("warehouse",)
+        )
+
+    except Exception:
+        return False
+
+    if not isinstance(result, dict):
+        return False
+
+    allocated = result.get("allocated", 0)
+    unallocated = result.get("unallocated", required_count)
+
+    return (
+        result.get("success", False)
+        and allocated == required_count
+        and unallocated == 0
+    )
+
+
+def wait_for_warehouse_capacity(drone, station):
+
+    while True:
+
+        if is_drone_stalled(drone):
+            print("CAPACITY WAIT STOPPED:", drone.status())
+            return False
+
+        if has_warehouse_capacity(drone, station):
+            print("WAREHOUSE CAPACITY AVAILABLE")
+            return True
+
+        drone.set_status("Waiting for warehouse capacity")
+
+        sleep(POLL_INTERVAL)
+
+
 def return_to_station(drone):
 
     if drone.current_station() == STATION_ID:
@@ -182,20 +362,20 @@ def return_to_station(drone):
     return wait_for_station(drone)
 
 
-def go_to_service_station(drone):
+def dock_at_station(drone):
 
-    if drone.current_station() == SERVICE_STATION_ID:
+    if drone.current_station() == STATION_ID:
         return True
 
-    action = drone.go_to_station(SERVICE_STATION_ID)
+    action = drone.go_to_station(STATION_ID)
 
     if action.status != "ok":
-        print("SERVICE STATION TRAVEL FAILED:", action.status)
+        print("DOCK REQUEST FAILED:", action.status)
         return False
 
     drone.set_throttle(THROTTLE)
 
-    return wait_for_service_station(drone)
+    return wait_for_station(drone)
 
 
 def unload_material(drone):
@@ -220,9 +400,18 @@ def unload_material(drone):
         sleep(POLL_INTERVAL)
 
 
-def deliver_at_station(drone):
+def deliver_at_station(drone, station):
 
-    if not return_to_station(drone):
+    if get_material_count(drone) <= 0:
+        return True
+
+    if not undock_after_charge(drone):
+        return False
+
+    if not wait_for_warehouse_capacity(drone, station):
+        return False
+
+    if not dock_at_station(drone):
         return False
 
     drone.set_status("Unloading material")
@@ -230,45 +419,20 @@ def deliver_at_station(drone):
     if not unload_material(drone):
         return False
 
+    print("DELIVERY COMPLETED")
+
     return True
 
 
-def charge_at_service_station(drone, service_station):
+def process_empty_drill(drone, service_station):
 
-    if not go_to_service_station(drone):
+    if not charge_at_service_station(drone, service_station):
         return False
 
-    print("WAITING FOR CHARGE:", drone.id)
+    if not undock_after_charge(drone):
+        return False
 
-    while True:
-
-        if drone.id not in service_station.get_docked():
-            sleep(POLL_INTERVAL)
-            continue
-
-        charge_info = service_station.status(drone.id)
-
-        if not isinstance(charge_info, dict):
-            print("INVALID CHARGE STATUS")
-            return False
-
-        battery_wh = charge_info.get("battery_wh")
-        capacity_wh = charge_info.get("capacity_wh")
-
-        if (
-            not isinstance(battery_wh, (int, float))
-            or not isinstance(capacity_wh, (int, float))
-            or capacity_wh <= 0
-        ):
-            print("INVALID BATTERY STATUS")
-            return False
-
-        if battery_wh >= capacity_wh:
-            print("CHARGE COMPLETED")
-            drone.set_status("Battery fully charged")
-            return True
-
-        sleep(POLL_INTERVAL)
+    return True
 
 
 def run():
@@ -285,13 +449,23 @@ def run():
 
     print("MINING ITEM:", ITEM_ID)
 
-    if not deliver_at_station(drone):
-        print("INITIAL DELIVERY FAILED")
-        return
-
+    # Charge before starting collection or delivery.
     if not charge_at_service_station(drone, service_station):
         print("INITIAL CHARGE FAILED")
         return
+
+    # Preserve and deliver cargo already onboard.
+    if get_material_count(drone) > 0:
+
+        if not deliver_at_station(drone, station):
+            print("INITIAL DELIVERY FAILED")
+            return
+
+    else:
+
+        if not undock_after_charge(drone):
+            print("INITIAL UNDOCK FAILED")
+            return
 
     while True:
 
@@ -303,11 +477,17 @@ def run():
         moved = load_material(drone, drill)
 
         if moved <= 0 and get_material_count(drone) <= 0:
+
+            if not process_empty_drill(drone, service_station):
+                print("EMPTY DRILL CHARGE FAILED")
+                return
+
             sleep(POLL_INTERVAL)
             continue
 
-        if not deliver_at_station(drone):
-            print("DELIVERY FAILED")
+        # Keep cargo onboard while charging.
+        if not charge_at_service_station(drone, service_station):
+            print("CHARGE FAILED")
             return
 
         battery_after = drone.battery.level()
@@ -315,11 +495,12 @@ def run():
         print("COLLECTED:", moved)
         print("BATTERY CONSUMED:", battery_before - battery_after)
 
-        if not charge_at_service_station(drone, service_station):
-            print("CHARGE FAILED")
+        # Undock and wait in place until storage capacity is available.
+        if not deliver_at_station(drone, station):
+            print("DELIVERY FAILED")
             return
 
-        drone.set_status("Collection and charging completed")
+        drone.set_status("Collection and delivery completed")
 
 
 run()
