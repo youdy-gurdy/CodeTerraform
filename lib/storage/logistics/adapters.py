@@ -1,6 +1,6 @@
 # ==========================================
 # STORAGE MANAGER
-# TRANSFER ADAPTERS v1.7
+# TRANSFER ADAPTERS v1.8
 #
 # DESIGN:
 # - Transfer exact item variants across supported equipment.
@@ -285,7 +285,10 @@ class DroneStationSourceAdapter:
     def supports(self, equipment):
 
         return (
-            getattr(equipment, "type_id", None) == "drone_station"
+            getattr(equipment, "type_id", None) in (
+                "drone_station",
+                "drone_station_large",
+            )
             and hasattr(equipment, "output")
         )
 
