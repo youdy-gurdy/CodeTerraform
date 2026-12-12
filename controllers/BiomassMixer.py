@@ -1,7 +1,8 @@
 # ==========================================
-# BIOMASS MIXER CONTROLLER v1.0
+# BIOMASS MIXER CONTROLLER v1.1
 #
 # DESIGN:
+# - Connect registered biome essence tanks.
 # - Keep the biomass mixer controller running.
 # - Monitor biomass production and phase progress.
 # - Report missing essence supply or stalled state.
@@ -9,6 +10,59 @@
 # ==========================================
 
 POLL_INTERVAL = 10
+
+# ==========================================
+# ESSENCE TANK CONFIGURATION
+# ==========================================
+
+FROZEN_TANK_ID = None
+COASTAL_TANK_ID = "liquid_tank_24"
+GEOTHERMAL_TANK_ID = None
+VOLCANIC_TANK_ID = None
+DEEP_TANK_ID = "liquid_tank_30"
+
+
+# ==========================================
+# ESSENCE CONNECTIONS
+# ==========================================
+
+def connect_essences():
+
+    connected = []
+
+    if FROZEN_TANK_ID:
+        self.frozen_essence_in.connect(FROZEN_TANK_ID)
+        connected.append("Frozen")
+
+    if COASTAL_TANK_ID:
+        self.coastal_essence_in.connect(COASTAL_TANK_ID)
+        connected.append("Coastal")
+
+    if GEOTHERMAL_TANK_ID:
+        self.geothermal_essence_in.connect(GEOTHERMAL_TANK_ID)
+        connected.append("Geothermal")
+
+    if VOLCANIC_TANK_ID:
+        self.volcanic_essence_in.connect(VOLCANIC_TANK_ID)
+        connected.append("Volcanic")
+
+    if DEEP_TANK_ID:
+        self.deep_essence_in.connect(DEEP_TANK_ID)
+        connected.append("Deep")
+
+    return connected
+
+
+# ==========================================
+# INITIALIZATION
+# ==========================================
+
+connected = connect_essences()
+
+self.set_status(
+    "Essence connections: " + ", ".join(connected),
+    "info"
+)
 
 
 # ==========================================
