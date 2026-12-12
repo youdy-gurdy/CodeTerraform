@@ -636,6 +636,18 @@ class InventorySourceAdapter:
         properties=None
     ):
 
+        # Equipment with an input port must receive materials
+        # through that port instead of the storage transfer API.
+        if hasattr(destination, "input"):
+
+            return transfer_input(
+                destination.input,
+                source.id,
+                item_id,
+                quantity,
+                properties
+            )
+
         result = source.transfer_to(
             destination_id,
             item_id,
