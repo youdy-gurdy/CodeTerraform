@@ -1,5 +1,5 @@
 # ==========================================
-# BIO EXTRACTOR v1.0
+# BIO EXTRACTOR v1.3
 # Continuous multi-site biomass collection
 #
 # DESIGN:
@@ -515,7 +515,7 @@ def run():
 
         ready_site_found = False
 
-        for target_x, target_y in GEOTHERMAL_SITES:
+        for target_x, target_y in VOLCANIC_SITES:
 
             if not is_site_ready(journal, target_x, target_y):
                 continue
