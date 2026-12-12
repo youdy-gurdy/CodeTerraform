@@ -1,15 +1,10 @@
 # ==========================================
-# ESSENCE LIQUIFIER v1.1
+# ESSENCE LIQUIFIER v1.2
 #
 # DESIGN:
-# - Reuse the Storage Manager Transfer Executor.
-# - Connect the active biome essence output to liquid_tank_22.
 # - Detect the host biome automatically.
-# - Support all native lifeform samples across five biomes.
-# - Prioritize rare, uncommon, then common samples.
-# - Load up to 50 tons from local Storage Manager inventory.
-# - Wait while processing or when the essence output is blocked.
-# - Print detailed transfer failures.
+# - Support all native lifeform samples across five biomes..
+# - Prioritize warehouses with the highest stock for each sample.
 # ==========================================
 
 from storage.core.query import get_inventory_snapshot
@@ -45,7 +40,6 @@ OUTPUT_PORTS = {
 
 # ==========================================
 # BIOME SPECIES
-# Rare samples are prioritized for higher essence yield.
 # ==========================================
 
 SPECIES_BY_BIOME = {
@@ -185,10 +179,17 @@ def find_item_sources(equipment_list, item_id):
             "count": count
         })
 
+    # Use the warehouse with the highest stock first.
+
+    sources.sort(
+        key=lambda source: source["count"],
+        reverse=True
+    )
+
     return sources
 
 
-def get_item_sources(outpost_id, item_id):
+def get_local_equipment(outpost_id):
 
     snapshot = get_inventory_snapshot()
 
@@ -205,10 +206,7 @@ def get_item_sources(outpost_id, item_id):
         if equipment.get("outpost_id") == outpost_id
     ]
 
-    return find_item_sources(
-        equipment_list,
-        item_id
-    ), None
+    return equipment_list, None
 
 
 # ==========================================
@@ -217,18 +215,52 @@ def get_item_sources(outpost_id, item_id):
 
 def load_input(machine, outpost_id, species_list):
 
+    equipment_list, error = get_local_equipment(outpost_id)
+
+    if error:
+        return False, error
+
+    # Build available species inventory.
+
+    candidates = []
+
     for item_id in species_list:
 
-        sources, error = get_item_sources(
-            outpost_id,
+        sources = find_item_sources(
+            equipment_list,
             item_id
         )
 
-        if error:
-            return False, error
+        total_count = sum(
+            source["count"]
+            for source in sources
+        )
 
-        if not sources:
+        if total_count <= 0:
             continue
+
+        candidates.append({
+            "item_id": item_id,
+            "count": total_count,
+            "sources": sources
+        })
+
+    # Highest total inventory is used first.
+
+    candidates.sort(
+        key=lambda candidate: candidate["count"],
+        reverse=True
+    )
+
+    if not candidates:
+        return False, "No native lifeform samples available"
+
+    # Load the highest-stock species.
+
+    for candidate in candidates:
+
+        item_id = candidate["item_id"]
+        sources = candidate["sources"]
 
         remaining = INPUT_CAPACITY
         loaded = 0
@@ -293,7 +325,9 @@ def load_input(machine, outpost_id, species_list):
         if loaded > 0:
 
             machine.set_status(
-                "Loaded " + str(loaded) + " t " + item_id,
+                "Loaded " + str(loaded)
+                + " t " + item_id
+                + " | Stock: " + str(candidate["count"]) + " t",
                 "info"
             )
 
