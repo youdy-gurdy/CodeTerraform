@@ -1,8 +1,9 @@
 # ==========================================
-# ORE COLLECTOR 2 v1.1
+# ORE COLLECTOR 2 v1.2
 # Multi-drill ore collection with
 # lowest-inventory-first priority
 # 200-unit collection and capacity gating
+# Wait for depot transfer before capacity check
 # ==========================================
 
 from storage.core.destinations import get_destination
@@ -590,6 +591,11 @@ def deliver_at_station(drone, station, item_id):
         return False
 
     print("DELIVERY COMPLETED:", item_id)
+
+    # Allow the depot time to transfer ore into the warehouse.
+    drone.set_status("Waiting for depot transfer")
+    print("WAITING FOR DEPOT TRANSFER: 25 seconds")
+    sleep(25)
 
     # Stay at the large drone station until
     # at least one ore has 200 units of warehouse capacity.
