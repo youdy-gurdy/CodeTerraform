@@ -1,7 +1,8 @@
 # ==========================================
-# ORE COLLECTOR 2 v1.0
+# ORE COLLECTOR 2 v1.1
 # Multi-drill ore collection with
 # lowest-inventory-first priority
+# 200-unit collection and capacity gating
 # ==========================================
 
 from storage.core.destinations import get_destination
@@ -24,6 +25,7 @@ DRILL_TARGETS = (
 
 DRONE_STATION_TYPE = "drone_station_large"
 
+MAX_LOAD = 200
 THROTTLE = 1
 POLL_INTERVAL = 5
 
@@ -305,8 +307,19 @@ def load_material(drone, drill, item_id):
     if output_count <= 0:
         return 0
 
+    current_count = get_material_count(drone, item_id)
+    remaining_limit = MAX_LOAD - current_count
+
+    if remaining_limit <= 0:
+        return 0
+
     cargo_space = drone.cargo.space_for(item_id)
-    load_count = min(output_count, cargo_space)
+
+    load_count = min(
+        output_count,
+        cargo_space,
+        remaining_limit
+    )
 
     if load_count <= 0:
         return 0
@@ -436,6 +449,56 @@ def has_warehouse_capacity(drone, station, item_id):
     )
 
 
+def has_any_ore_capacity():
+
+    for item_id, drill_id in DRILL_TARGETS:
+
+        try:
+
+            result = get_destination(
+                OUTPOST_ID,
+                item_id,
+                MAX_LOAD,
+                None,
+                ("warehouse",)
+            )
+
+        except Exception:
+            continue
+
+        if not isinstance(result, dict):
+            continue
+
+        if (
+            result.get("success", False)
+            and result.get("allocated", 0) >= MAX_LOAD
+            and result.get("unallocated", MAX_LOAD) == 0
+        ):
+            print("WAREHOUSE CAPACITY AVAILABLE:", item_id)
+            return True
+
+    return False
+
+
+def wait_for_any_ore_capacity(drone):
+
+    print("WAITING FOR 200 ORE CAPACITY")
+
+    drone.set_status("Waiting for 200 ore warehouse capacity")
+
+    while True:
+
+        if is_drone_stalled(drone):
+            print("CAPACITY WAIT STOPPED:", drone.status())
+            return False
+
+        if has_any_ore_capacity():
+            print("WAREHOUSE CAPACITY READY")
+            return True
+
+        sleep(POLL_INTERVAL)
+
+
 def wait_for_warehouse_capacity(drone, station, item_id):
 
     while True:
@@ -528,6 +591,11 @@ def deliver_at_station(drone, station, item_id):
 
     print("DELIVERY COMPLETED:", item_id)
 
+    # Stay at the large drone station until
+    # at least one ore has 200 units of warehouse capacity.
+    if not wait_for_any_ore_capacity(drone):
+        return False
+
     return True
 
 
@@ -560,6 +628,7 @@ def run():
 
     print("DRONE COLLECTOR START")
     print("OUTPOST:", OUTPOST_ID)
+    print("MAX LOAD:", MAX_LOAD)
 
     drills, station, service_station = resolve_components()
 
