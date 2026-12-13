@@ -1,6 +1,6 @@
 # ==========================================
 # STORAGE MANAGER
-# EQUIPMENT SCANNERS v1.3
+# EQUIPMENT SCANNERS v1.4
 #
 # DESIGN:
 # - Scan storage equipment and inventory.
@@ -110,7 +110,7 @@ def scan_warehouse(equipment):
     return {
         "id": equipment["id"],
         "name": equipment["name"],
-        "type": equipment["type"],
+        "type": "warehouse",
         "powered": equipment["powered"],
         "position": equipment["position"],
         "outpost_id": equipment["outpost_id"],
@@ -199,6 +199,12 @@ register_equipment_type(
 
 register_equipment_type(
     "warehouse",
+    scan_warehouse,
+    transfer_source=True
+)
+
+register_equipment_type(
+    "large_warehouse",
     scan_warehouse,
     transfer_source=True
 )
