@@ -1,6 +1,6 @@
 # ==========================================
 # STORAGE MANAGER
-# TRANSFER ADAPTERS v1.8
+# TRANSFER ADAPTERS v1.9
 #
 # DESIGN:
 # - Transfer exact item variants across supported equipment.
@@ -18,6 +18,12 @@ BATTERY_ITEM_IDS = (
     "portable_battery",
     "large_portable_battery",
 )
+
+DRONE_STATION_CAPACITIES = {
+    "drone_station": 50,
+    "drone_station_medium": 100,
+    "drone_station_large": 200,
+}
 
 
 def get_value(obj, key, default=None):
@@ -639,8 +645,6 @@ class InventorySourceAdapter:
         properties=None
     ):
 
-        # Equipment with an input port must receive materials
-        # through that port instead of the storage transfer API.
         if hasattr(destination, "input"):
 
             return transfer_input(
@@ -1254,6 +1258,127 @@ class WarehouseDestinationAdapter:
         }
 
 
+class DroneStationDestinationAdapter:
+
+    name = "drone_station"
+
+    def supports(self, equipment):
+
+        return (
+            getattr(equipment, "type_id", None) in (
+                "drone_station",
+                "drone_station_medium",
+                "drone_station_large",
+            )
+            and hasattr(equipment, "input")
+            and hasattr(equipment, "output")
+            and callable(getattr(equipment, "slots_used", None))
+            and callable(getattr(equipment, "slot_capacity", None))
+        )
+
+    def count(self, equipment, item_id, properties=None):
+
+        if properties is not None:
+            return 0
+
+        return get_item_count(
+            equipment.output,
+            item_id,
+            None
+        )
+
+    def validate(
+        self,
+        equipment,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        if properties is not None:
+
+            return False, "unsupported_destination_properties", {
+                "item_id": item_id,
+                "properties": properties,
+            }
+
+        type_id = equipment.type_id
+
+        capacity = DRONE_STATION_CAPACITIES.get(type_id)
+
+        if capacity is None:
+
+            return False, "unsupported_destination_type", {
+                "type_id": type_id,
+            }
+
+        current_total = 0
+        item_exists = False
+
+        for stack in equipment.output.stacks():
+
+            if stack.count <= 0:
+                continue
+
+            current_total += stack.count
+
+            if stack.id == item_id:
+                item_exists = True
+
+            if stack.properties is not None:
+
+                return False, "unsupported_destination_properties", {
+                    "existing_item": stack.id,
+                    "existing_properties": stack.properties,
+                }
+
+        available_space = capacity - current_total
+
+        if available_space < quantity:
+
+            return False, "destination_insufficient_space", {
+                "destination_count": self.count(
+                    equipment,
+                    item_id,
+                    None
+                ),
+                "destination_capacity": capacity,
+                "destination_space": available_space,
+                "required": quantity,
+            }
+
+        slots_used = equipment.slots_used()
+        slot_capacity = equipment.slot_capacity()
+
+        if (
+            not item_exists
+            and slots_used >= slot_capacity
+        ):
+
+            return False, "destination_slots_full", {
+                "destination_count": self.count(
+                    equipment,
+                    item_id,
+                    None
+                ),
+                "slots_used": slots_used,
+                "slot_capacity": slot_capacity,
+                "required": quantity,
+            }
+
+        return True, "ok", {
+            "destination_count": self.count(
+                equipment,
+                item_id,
+                None
+            ),
+            "destination_capacity": capacity,
+            "destination_space": available_space,
+            "slots_used": slots_used,
+            "slot_capacity": slot_capacity,
+        }
+
+
 class WasteDisposalDestinationAdapter:
 
     name = "waste_disposal"
@@ -1420,6 +1545,7 @@ DESTINATION_ADAPTERS = [
     SmelterDestinationAdapter(),
     FabricatorDestinationAdapter(),
     InventoryDestinationAdapter(),
+    DroneStationDestinationAdapter(),
     WarehouseDestinationAdapter(),
 ]
 
