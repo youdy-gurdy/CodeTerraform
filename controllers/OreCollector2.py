@@ -1,9 +1,8 @@
 # ==========================================
-# ORE COLLECTOR 2 v1.2
+# ORE COLLECTOR 2 v1.3
 # Multi-drill ore collection with
 # lowest-inventory-first priority
-# 200-unit collection and capacity gating
-# Wait for depot transfer before capacity check
+# Requires 200 units of warehouse capacity
 # ==========================================
 
 from storage.core.destinations import get_destination
@@ -125,7 +124,6 @@ def resolve_components():
 
         drills[item_id] = drill
 
-    # Find large drone station only.
     station_list = []
 
     for ref in outpost.buildings():
@@ -171,6 +169,31 @@ def resolve_components():
     return drills, station, service_station
 
 
+def has_ore_capacity(item_id):
+
+    try:
+
+        result = get_destination(
+            OUTPOST_ID,
+            item_id,
+            MAX_LOAD,
+            None,
+            ("warehouse",)
+        )
+
+    except Exception:
+        return False
+
+    if not isinstance(result, dict):
+        return False
+
+    return (
+        result.get("success", False)
+        and result.get("allocated", 0) >= MAX_LOAD
+        and result.get("unallocated", MAX_LOAD) == 0
+    )
+
+
 def select_target(drills):
 
     item_ids = [
@@ -200,6 +223,10 @@ def select_target(drills):
 
     for item_id, drill_id in DRILL_TARGETS:
 
+        if not has_ore_capacity(item_id):
+            print("ORE SKIPPED (CAPACITY BELOW 200):", item_id)
+            continue
+
         count = counts.get(item_id, 0)
 
         if not isinstance(count, (int, float)) or count < 0:
@@ -208,8 +235,6 @@ def select_target(drills):
 
         print("ORE STOCK:", item_id, count)
 
-        # Strictly lower only.
-        # Equal stock preserves the configured list order.
         if (
             selected_count is None
             or count < selected_count
@@ -217,6 +242,10 @@ def select_target(drills):
             selected_item = item_id
             selected_drill = drill_id
             selected_count = count
+
+    if selected_item is None:
+        print("NO ORE WITH 200 WAREHOUSE CAPACITY")
+        return None, None, None
 
     if selected_item not in drills:
         print("SELECTED DRILL NOT AVAILABLE:", selected_drill)
@@ -454,27 +483,7 @@ def has_any_ore_capacity():
 
     for item_id, drill_id in DRILL_TARGETS:
 
-        try:
-
-            result = get_destination(
-                OUTPOST_ID,
-                item_id,
-                MAX_LOAD,
-                None,
-                ("warehouse",)
-            )
-
-        except Exception:
-            continue
-
-        if not isinstance(result, dict):
-            continue
-
-        if (
-            result.get("success", False)
-            and result.get("allocated", 0) >= MAX_LOAD
-            and result.get("unallocated", MAX_LOAD) == 0
-        ):
+        if has_ore_capacity(item_id):
             print("WAREHOUSE CAPACITY AVAILABLE:", item_id)
             return True
 
@@ -592,13 +601,10 @@ def deliver_at_station(drone, station, item_id):
 
     print("DELIVERY COMPLETED:", item_id)
 
-    # Allow the depot time to transfer ore into the warehouse.
     drone.set_status("Waiting for depot transfer")
     print("WAITING FOR DEPOT TRANSFER: 25 seconds")
     sleep(25)
 
-    # Stay at the large drone station until
-    # at least one ore has 200 units of warehouse capacity.
     if not wait_for_any_ore_capacity(drone):
         return False
 
@@ -642,12 +648,10 @@ def run():
         print("COMPONENT RESOLUTION FAILED")
         return
 
-    # Charge before starting collection or delivery.
     if not charge_at_service_station(drone, service_station):
         print("INITIAL CHARGE FAILED")
         return
 
-    # Deliver cargo already onboard.
     loaded_item = get_loaded_item(drone)
 
     if loaded_item is not None:
@@ -664,13 +668,14 @@ def run():
 
     while True:
 
-        # Select the ore with the lowest current outpost stock.
-        # Equal stock preserves DRILL_TARGETS order.
         item_id, drill_id, stock_count = select_target(drills)
 
         if item_id is None:
-            print("TARGET SELECTION FAILED")
-            return
+
+            if not wait_for_any_ore_capacity(drone):
+                return
+
+            continue
 
         battery_before = drone.battery.level()
 
@@ -694,7 +699,6 @@ def run():
             sleep(POLL_INTERVAL)
             continue
 
-        # Keep cargo onboard while charging.
         if not charge_at_service_station(drone, service_station):
             print("CHARGE FAILED")
             return
