@@ -755,7 +755,83 @@ class WarehouseSourceAdapter:
         return None, None
 
 
+
+class SeedMakerSourceAdapter:
+
+    name = "seed_maker"
+
+    def supports(self, equipment):
+
+        return (
+            callable(getattr(equipment, "combine", None))
+            and callable(getattr(equipment, "life_forms", None))
+            and callable(getattr(equipment, "recipes", None))
+            and hasattr(equipment, "output")
+        )
+
+    def count(self, equipment, item_id, properties=None):
+
+        if properties is not None:
+            return 0
+
+        return get_item_count(equipment.output, item_id, None)
+
+    def validate(self, equipment, item_id, quantity, properties=None):
+
+        if properties is not None:
+            return False, "unsupported_source_properties", {
+                "item_id": item_id,
+                "properties": properties,
+            }
+
+        if quantity != 1:
+            return False, "invalid_seed_quantity", {
+                "requested": quantity,
+                "required": 1,
+            }
+
+        source_count = self.count(equipment, item_id, None)
+
+        if source_count < 1:
+            return False, "insufficient_stock", {
+                "source_count": source_count,
+                "required": 1,
+                "item_id": item_id,
+            }
+
+        return True, "ok", {
+            "source_count": source_count,
+            "properties": None,
+        }
+
+    def transfer(
+        self,
+        source,
+        destination,
+        destination_id,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        if properties is not None or quantity != 1:
+            return None, None
+
+        connection = source.output.connect(destination_id)
+
+        if connection.status != "ok":
+            return None, connection
+
+        if source.output.connected_id() != destination_id:
+            return None, connection
+
+        result = source.output.send(item_id, 1, None, "exact")
+
+        return result, connection
+
+
 SOURCE_ADAPTERS = [
+    SeedMakerSourceAdapter(),
     BatteryChargerSourceAdapter(),
     DroneStationSourceAdapter(),
     PioneerSourceAdapter(),
@@ -822,6 +898,32 @@ class SupplyDockDestinationAdapter:
                 "item_id": item_id,
             }
 
+        if remaining <= 0:
+
+            return False, "order_fulfilled", {
+                "required": required.get(item_id, 0),
+                "shipped": shipped.get(item_id, 0),
+                "dock_count": dock_count,
+            }
+
+        if quantity > remaining:
+
+            return False, "quantity_exceeds_order", {
+                "required": required.get(item_id, 0),
+                "shipped": shipped.get(item_id, 0),
+                "dock_count": dock_count,
+                "remaining": remaining,
+                "requested": quantity,
+                "properties": properties,
+            }
+
+        return True, "ok", {
+            "required": required.get(item_id, 0),
+            "shipped": shipped.get(item_id, 0),
+            "dock_count": dock_count,
+            "remaining": remaining,
+            "properties": properties,
+        }
         if remaining <= 0:
 
             return False, "order_fulfilled", {
@@ -1536,7 +1638,95 @@ class EssenceLiquifierDestinationAdapter:
         }
 
 
+
+class SeedMakerDestinationAdapter:
+
+    name = "seed_maker"
+
+    def supports(self, equipment):
+
+        return (
+            callable(getattr(equipment, "combine", None))
+            and callable(getattr(equipment, "life_forms", None))
+            and callable(getattr(equipment, "recipes", None))
+            and callable(getattr(equipment, "is_running", None))
+            and callable(getattr(equipment, "get_output_count", None))
+            and hasattr(equipment, "input")
+            and hasattr(equipment, "output")
+        )
+
+    def count(self, equipment, item_id, properties=None):
+
+        return get_item_count(equipment.input, item_id, properties)
+
+    def validate(self, equipment, item_id, quantity, properties=None):
+
+        if properties is not None:
+            return False, "unsupported_destination_properties", {
+                "item_id": item_id,
+                "properties": properties,
+            }
+
+        if quantity != 1:
+            return False, "invalid_sample_quantity", {
+                "requested": quantity,
+                "required": 1,
+            }
+
+        if item_id not in equipment.life_forms():
+            return False, "invalid_life_form", {"item_id": item_id}
+
+        if equipment.is_running():
+            return False, "seed_maker_running", {"item_id": item_id}
+
+        output_count = equipment.get_output_count()
+
+        if output_count > 0:
+            return False, "seed_output_not_empty", {
+                "output_count": output_count,
+            }
+
+        input_count = equipment.input.count()
+        input_capacity = equipment.input.capacity()
+        existing_types = []
+
+        for stack in equipment.input.stacks():
+            if stack.count > 0 and stack.id not in existing_types:
+                existing_types.append(stack.id)
+
+        if item_id in existing_types:
+            return False, "duplicate_life_form", {
+                "item_id": item_id,
+                "existing_types": existing_types,
+            }
+
+        if len(existing_types) >= 3:
+            return False, "seed_input_types_full", {
+                "existing_types": existing_types,
+                "maximum_types": 3,
+            }
+
+        available_space = input_capacity - input_count
+
+        if available_space < quantity:
+            return False, "destination_insufficient_space", {
+                "input_count": input_count,
+                "destination_capacity": input_capacity,
+                "destination_space": available_space,
+                "required": quantity,
+            }
+
+        return True, "ok", {
+            "destination_count": self.count(equipment, item_id, None),
+            "input_count": input_count,
+            "destination_capacity": input_capacity,
+            "destination_space": available_space,
+            "existing_types": existing_types,
+        }
+
+
 DESTINATION_ADAPTERS = [
+    SeedMakerDestinationAdapter(),
     WasteDisposalDestinationAdapter(),
     EssenceLiquifierDestinationAdapter(),
     SupplyDockDestinationAdapter(),
