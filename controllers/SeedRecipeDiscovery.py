@@ -1,5 +1,5 @@
 # ==========================================
-# SEED MAKER v1.0
+# SEED RECIPE DISCOVERY v1.0
 # Exhaustive life-form combination discovery
 # ==========================================
 
