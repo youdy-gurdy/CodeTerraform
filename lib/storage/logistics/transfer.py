@@ -1,6 +1,6 @@
 # ==========================================
 # STORAGE MANAGER
-# TRANSFER EXECUTOR v1.7
+# TRANSFER EXECUTOR v1.8
 #
 # DESIGN:
 # - Execute transfers through source and destination adapters.
@@ -588,6 +588,20 @@ def execute_transfer(
             destination_id=destination_id
         )
 
+
+    if (
+        destination_type == "terraformer"
+        and local_input_slot is None
+    ):
+
+        return make_result(
+            False,
+            "local_input_required",
+            "Plant Terraformer transfer requires the local Terraformer InputSlot",
+            source_id=source_id,
+            destination_id=destination_id
+        )
+
     source_error, source_details = validate_source_adapter(
         source_adapter,
         source,
@@ -674,6 +688,18 @@ def execute_transfer(
                         properties,
                         "exact"
                     )
+
+        elif destination_type == "terraformer":
+
+            transfer, connection = destination_adapter.transfer(
+                source,
+                destination,
+                destination_id,
+                item_id,
+                quantity,
+                properties,
+                local_input_slot=local_input_slot
+            )
 
         elif destination_type == "waste_disposal":
 

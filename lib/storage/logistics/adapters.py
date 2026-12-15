@@ -1,6 +1,6 @@
 # ==========================================
 # STORAGE MANAGER
-# TRANSFER ADAPTERS v1.9
+# TRANSFER ADAPTERS v2.0
 #
 # DESIGN:
 # - Transfer exact item variants across supported equipment.
@@ -1639,6 +1639,224 @@ class EssenceLiquifierDestinationAdapter:
 
 
 
+class TerraformerDestinationAdapter:
+
+    name = "terraformer"
+
+    def supports(self, equipment):
+
+        return (
+            hasattr(equipment, "input")
+            and hasattr(equipment, "water_in")
+            and callable(getattr(equipment, "batch_requirements", None))
+            and callable(getattr(equipment, "fertilizer_potency", None))
+            and callable(getattr(equipment, "required_inputs", None))
+            and callable(getattr(equipment, "batch_size", None))
+            and callable(getattr(equipment, "set_enabled", None))
+        )
+
+    def count(self, equipment, item_id, properties=None):
+
+        return get_item_count(
+            equipment.input,
+            item_id,
+            properties
+        )
+
+    def validate(
+        self,
+        equipment,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        if properties is not None:
+
+            return False, "unsupported_destination_properties", {
+                "item_id": item_id,
+                "properties": properties,
+            }
+
+        if item_id in ("water", "water_tank"):
+
+            return False, "fluid_input_required", {
+                "item_id": item_id,
+                "input": "water_in",
+            }
+
+        try:
+
+            requirements = equipment.batch_requirements() or {}
+            required_inputs = equipment.required_inputs() or []
+
+            input_count = equipment.input.count()
+            input_capacity = equipment.input.capacity()
+            input_stacks = equipment.input.stacks()
+
+        except Exception as error:
+
+            return False, "terraformer_state_unavailable", {
+                "error": str(error),
+            }
+
+        if (
+            not isinstance(input_count, int)
+            or isinstance(input_count, bool)
+            or not isinstance(input_capacity, int)
+            or isinstance(input_capacity, bool)
+            or input_count < 0
+            or input_capacity < input_count
+        ):
+
+            return False, "invalid_input_buffer_state", {
+                "input_count": input_count,
+                "input_capacity": input_capacity,
+            }
+
+        available_space = input_capacity - input_count
+
+        if quantity > available_space:
+
+            return False, "destination_insufficient_space", {
+                "input_count": input_count,
+                "destination_capacity": input_capacity,
+                "destination_space": available_space,
+                "required": quantity,
+            }
+
+        existing_count = self.count(
+            equipment,
+            item_id,
+            None
+        )
+
+        fertilizer_potency = None
+
+        if item_id == "forage":
+            required = requirements.get("forage", 0)
+
+        elif item_id == "salt":
+            required = requirements.get("salt", 0)
+
+        elif item_id == "growth_accelerant":
+            required = requirements.get("growth_accelerant", 0)
+
+        else:
+
+            try:
+                fertilizer_potency = equipment.fertilizer_potency(item_id)
+            except ValueError:
+                fertilizer_potency = None
+            except Exception as error:
+                return False, "fertilizer_check_failed", {
+                    "item_id": item_id,
+                    "error": str(error),
+                }
+
+            if fertilizer_potency is None:
+
+                return False, "unsupported_terraformer_item", {
+                    "item_id": item_id,
+                    "required_inputs": required_inputs,
+                }
+
+            required = requirements.get("fertilizer_potency", 0)
+
+        if (
+            not isinstance(required, (int, float))
+            or isinstance(required, bool)
+            or required <= 0
+        ):
+
+            return False, "item_not_required", {
+                "item_id": item_id,
+                "requirements": requirements,
+                "required_inputs": required_inputs,
+            }
+
+        if fertilizer_potency is not None:
+
+            current_potency = 0
+
+            for stack in input_stacks:
+
+                try:
+                    stack_potency = equipment.fertilizer_potency(stack.id)
+                except ValueError:
+                    continue
+
+                current_potency += stack_potency * stack.count
+
+            remaining_requirement = max(
+                0,
+                required - current_potency
+            )
+
+            supplied_potency = fertilizer_potency * quantity
+
+            if supplied_potency > remaining_requirement:
+
+                return False, "quantity_exceeds_fertilizer_requirement", {
+                    "required_potency": required,
+                    "current_potency": current_potency,
+                    "remaining_potency": remaining_requirement,
+                    "supplied_potency": supplied_potency,
+                    "fertilizer_potency": fertilizer_potency,
+                    "quantity": quantity,
+                }
+
+        else:
+
+            remaining_requirement = max(
+                0,
+                required - existing_count
+            )
+
+            if quantity > remaining_requirement:
+
+                return False, "quantity_exceeds_requirement", {
+                    "item_id": item_id,
+                    "required": required,
+                    "existing": existing_count,
+                    "remaining": remaining_requirement,
+                    "requested": quantity,
+                }
+
+        return True, "ok", {
+            "destination_count": existing_count,
+            "input_count": input_count,
+            "destination_capacity": input_capacity,
+            "destination_space": available_space,
+            "requirements": requirements,
+            "required_inputs": required_inputs,
+            "remaining_requirement": remaining_requirement,
+            "fertilizer_potency": fertilizer_potency,
+        }
+
+    def transfer(
+        self,
+        source,
+        destination,
+        destination_id,
+        item_id,
+        quantity,
+        properties=None,
+        local_input_slot=None
+    ):
+
+        if local_input_slot is None:
+            return None, None
+
+        return transfer_input(
+            local_input_slot,
+            source.id,
+            item_id,
+            quantity,
+            properties
+        )
+
+
 class SeedMakerDestinationAdapter:
 
     name = "seed_maker"
@@ -1726,6 +1944,7 @@ class SeedMakerDestinationAdapter:
 
 
 DESTINATION_ADAPTERS = [
+    TerraformerDestinationAdapter(),
     SeedMakerDestinationAdapter(),
     WasteDisposalDestinationAdapter(),
     EssenceLiquifierDestinationAdapter(),
