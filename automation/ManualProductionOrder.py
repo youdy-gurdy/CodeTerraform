@@ -1,5 +1,5 @@
 # ==========================================
-# MANUAL PRODUCTION ORDER v1.1
+# MANUAL PRODUCTION ORDER v1.2
 #
 # DESIGN:
 # - Route manual production orders to a configured factory.
@@ -187,7 +187,7 @@ def has_materials(inventory, recipe):
     return True
 
 
-def has_output_space(outpost_id, item_id, recipe):
+def has_output_space(outpost_id, item_id, recipe, snapshot=None):
 
     output_count = recipe.get("output_count", 0)
 
@@ -199,7 +199,8 @@ def has_output_space(outpost_id, item_id, recipe):
         result = get_destination(
             outpost_id,
             item_id,
-            output_count
+            output_count,
+            snapshot=snapshot
         )
 
     except Exception:
@@ -246,7 +247,8 @@ def can_produce_now(
     if not has_output_space(
         outpost_id,
         item_id,
-        recipe
+        recipe,
+        inventory.get("snapshot")
     ):
         return False
 

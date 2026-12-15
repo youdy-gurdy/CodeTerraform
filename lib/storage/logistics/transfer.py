@@ -1,6 +1,6 @@
 # ==========================================
 # STORAGE MANAGER
-# TRANSFER EXECUTOR v1.8
+# TRANSFER EXECUTOR v1.9
 #
 # DESIGN:
 # - Execute transfers through source and destination adapters.
@@ -20,7 +20,7 @@ from .adapters import (
 )
 
 from storage.core.destinations import get_destination
-from storage.core.query import get_inventory_snapshot
+from storage.core.query import get_outpost_inventory_snapshot
 
 
 DEFAULT_PIONEER_ID = "pioneer_1"
@@ -1326,7 +1326,7 @@ def inspect_pioneer_destination(
 
     try:
 
-        snapshot = get_inventory_snapshot()
+        snapshot = get_outpost_inventory_snapshot(outpost_id)
 
     except Exception as error:
 

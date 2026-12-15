@@ -1,5 +1,5 @@
 # ==========================================
-# INVENTORY TRANSFER v1.0
+# INVENTORY TRANSFER v1.1
 #
 # DESIGN:
 # - Transfer items between Inventory and Warehouses.
@@ -7,7 +7,7 @@
 # - Support partial and full transfers.
 # ==========================================
 
-from storage.core.query import get_inventory_snapshot
+from storage.core.query import get_outpost_inventory_snapshot
 from storage.core.destinations import get_destination
 from storage.logistics.transfer import execute_transfer
 
@@ -484,7 +484,7 @@ def transfer_item():
             + str(DESTINATION)
         )
 
-    snapshot = get_inventory_snapshot()
+    snapshot = get_outpost_inventory_snapshot(OUTPOST_ID)
 
     if (
         not isinstance(snapshot, dict)

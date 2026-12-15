@@ -8,7 +8,7 @@
 # - Transfer required inputs without reservations.
 # ==========================================
 
-from storage.core.query import get_inventory_snapshot
+from storage.core.query import get_outpost_inventory_snapshot
 from storage.logistics.transfer import execute_transfer
 
 from production.utils.transfer import transfer_succeeded
@@ -87,7 +87,7 @@ def load_recipe_inputs(
     ):
         return False, "Invalid input capacity"
 
-    snapshot = get_inventory_snapshot()
+    snapshot = get_outpost_inventory_snapshot(outpost_id)
 
     if (
         not isinstance(snapshot, dict)

@@ -1,6 +1,6 @@
 # ==========================================
 # PRODUCTION
-# INVENTORY v1.3
+# INVENTORY v1.4
 #
 # DESIGN:
 # - Query inventory for the assigned outpost.
@@ -98,7 +98,10 @@ def get_inventory(outpost_id):
     }
 
 
-def get_item_storage(item_id, equipment):
+def get_item_storage(item_id, equipment, storage_cache=None):
+
+    if storage_cache is not None and item_id in storage_cache:
+        return storage_cache[item_id]
 
     matches = []
 
@@ -144,19 +147,29 @@ def get_item_storage(item_id, equipment):
             "DUPLICATE STORAGE LOCATION:",
             item_id
         )
+        if storage_cache is not None:
+            storage_cache[item_id] = None
         return None
 
     if not matches:
+        if storage_cache is not None:
+            storage_cache[item_id] = None
         return None
 
-    return matches[0]
+    result = matches[0]
+
+    if storage_cache is not None:
+        storage_cache[item_id] = result
+
+    return result
 
 
-def get_fill(item_id, equipment):
+def get_fill(item_id, equipment, storage_cache=None):
 
     entry = get_item_storage(
         item_id,
-        equipment
+        equipment,
+        storage_cache
     )
 
     if entry is None:
@@ -178,7 +191,8 @@ def update_targets(
     stop_threshold,
     stock_items=None,
     stock_start_threshold=0.05,
-    stock_stop_threshold=0.15
+    stock_stop_threshold=0.15,
+    storage_cache=None
 ):
 
     stock_items = set(stock_items or [])
@@ -187,7 +201,8 @@ def update_targets(
 
         storage = get_item_storage(
             item_id,
-            equipment
+            equipment,
+            storage_cache
         )
 
         if storage is None:

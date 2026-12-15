@@ -1,14 +1,15 @@
 # ==========================================
 # STORAGE MANAGER
-# DESTINATION MANAGER v1.3
+# DESTINATION MANAGER v1.4
 #
 # DESIGN:
 # - Allocate destinations by exact item properties.
 # - Prioritize existing matching material slots.
 # - Support multiple destination requests without reservations.
+# - Reuse supplied inventory snapshots to avoid repeated scans.
 # ==========================================
 
-from .query import get_inventory_snapshot
+from .query import get_outpost_inventory_snapshot
 
 
 def properties_match(left, right):
@@ -415,9 +416,15 @@ def allocate_destinations(equipment_list, requests):
     return results
 
 
-def get_destinations(outpost_id, items, allowed_types=None):
+def get_destinations(
+    outpost_id,
+    items,
+    allowed_types=None,
+    snapshot=None
+):
 
-    snapshot = get_inventory_snapshot()
+    if snapshot is None:
+        snapshot = get_outpost_inventory_snapshot(outpost_id)
 
     if not snapshot.get("success", False) or snapshot.get("errors"):
 
@@ -480,7 +487,8 @@ def get_destination(
     item_id,
     quantity,
     properties=None,
-    allowed_types=None
+    allowed_types=None,
+    snapshot=None
 ):
 
     result = get_destinations(
@@ -492,7 +500,8 @@ def get_destination(
                 "properties": properties,
             }
         ],
-        allowed_types
+        allowed_types,
+        snapshot
     )
 
     item_result = (

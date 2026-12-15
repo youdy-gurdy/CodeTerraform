@@ -1,6 +1,6 @@
 # ==========================================
 # PRODUCTION
-# DISPATCH v1.4
+# DISPATCH v1.6
 #
 # DESIGN:
 # - Select production tasks and dispatch validated production requests.
@@ -8,10 +8,7 @@
 
 from storage.core.destinations import get_destination
 
-from production.manager.inventory import (
-    get_item_storage,
-    get_fill,
-)
+from production.manager.inventory import get_item_storage
 
 
 def validate_recipe(recipe_data):
@@ -154,7 +151,8 @@ def calculate_batches(
     machine,
     worker_status,
     smelter_capacity,
-    stop_threshold
+    stop_threshold,
+    storage_cache=None
 ):
 
     if not validate_recipe(recipe_data):
@@ -166,7 +164,8 @@ def calculate_batches(
 
     storage = get_item_storage(
         item_id,
-        equipment
+        equipment,
+        storage_cache
     )
 
     if storage is None:
@@ -293,7 +292,8 @@ def select_task(
     cycle,
     smelter_capacity,
     start_threshold,
-    stop_threshold
+    stop_threshold,
+    storage_cache=None
 ):
 
     candidates = []
@@ -328,7 +328,8 @@ def select_task(
 
         storage = get_item_storage(
             item_id,
-            equipment
+            equipment,
+            storage_cache
         )
 
         if storage is None:
@@ -336,13 +337,12 @@ def select_task(
 
         else:
 
-            fill = get_fill(
-                item_id,
-                equipment
-            )
+            capacity = storage.get("capacity", 0)
 
-            if fill is None:
+            if capacity <= 0:
                 continue
+
+            fill = storage.get("count", 0) / capacity
 
             if fill >= stop_threshold:
                 target_items.discard(item_id)
@@ -356,7 +356,8 @@ def select_task(
             machine,
             worker_status,
             smelter_capacity,
-            stop_threshold
+            stop_threshold,
+            storage_cache
         )
 
         if batches <= 0:
@@ -389,7 +390,8 @@ def select_manual_task(
     worker_status,
     smelter_capacity,
     active_requests,
-    reserved_output
+    reserved_output,
+    storage_cache=None
 ):
 
     if order["cancelled"]:
@@ -472,7 +474,8 @@ def select_manual_task(
 
     storage = get_item_storage(
         item_id,
-        equipment
+        equipment,
+        storage_cache
     )
 
     if storage is not None:
@@ -517,7 +520,8 @@ def select_manual_task(
 def check_output_destination(
     outpost_id,
     item_id,
-    quantity
+    quantity,
+    snapshot=None
 ):
 
     try:
@@ -525,7 +529,8 @@ def check_output_destination(
         result = get_destination(
             outpost_id,
             item_id,
-            quantity
+            quantity,
+            snapshot=snapshot
         )
 
     except Exception as error:
@@ -611,7 +616,8 @@ def dispatch_task(
     destination_retry_after,
     cycle,
     retry_delay,
-    request_counter
+    request_counter,
+    snapshot=None
 ):
 
     machine_id = task["machine"]["id"]
@@ -645,7 +651,8 @@ def dispatch_task(
         destination = check_output_destination(
             outpost_id,
             item_id,
-            quantity
+            quantity,
+            snapshot
         )
 
         if destination is not None:

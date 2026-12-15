@@ -1,16 +1,19 @@
 # ==========================================
 # STORAGE MANAGER
-# INVENTORY QUERY API v1.2
+# INVENTORY QUERY API v1.3
 #
 # DESIGN:
 # - Provide read-only queries for global and outpost inventory.
-# - Support physical equipment and Nocturna inventory queries.
+# - Use outpost-limited scans for local inventory queries.
 # - Reuse inventory snapshots across multiple queries.
-# - Check requirements within a single outpost.
+# - Include Nocturna inventory in home outpost queries.
 # - Perform no transfers or reservations.
 # ==========================================
 
-from storage.core.inventory import scan_inventory
+from storage.core.inventory import (
+    HOME_OUTPOST_ID,
+    scan_inventory,
+)
 
 
 def _scan():
@@ -105,7 +108,9 @@ def get_global_count(item_id, snapshot=None):
 def get_outpost_inventory(outpost_id, snapshot=None):
 
     if snapshot is None:
-        snapshot = get_inventory_snapshot()
+        snapshot = get_outpost_inventory_snapshot(
+            outpost_id
+        )
 
     outpost = snapshot["outposts"].get(outpost_id)
 
@@ -122,13 +127,16 @@ def get_outpost_counts(
 ):
 
     if snapshot is None:
-        snapshot = get_inventory_snapshot()
+        snapshot = get_outpost_inventory_snapshot(
+            outpost_id
+        )
 
     outpost = snapshot["outposts"].get(outpost_id)
 
     if outpost is None:
         if isinstance(item_ids, str):
             return 0
+
         return {
             item_id: 0
             for item_id in item_ids
@@ -192,7 +200,9 @@ def get_equipment_count(
 def get_nocturna_inventory(snapshot=None):
 
     if snapshot is None:
-        snapshot = get_inventory_snapshot()
+        snapshot = get_outpost_inventory_snapshot(
+            HOME_OUTPOST_ID
+        )
 
     return snapshot["nocturna"]
 
@@ -211,7 +221,9 @@ def check_requirements(
 ):
 
     if snapshot is None:
-        snapshot = get_inventory_snapshot()
+        snapshot = get_outpost_inventory_snapshot(
+            outpost_id
+        )
 
     outpost = snapshot["outposts"].get(outpost_id)
 

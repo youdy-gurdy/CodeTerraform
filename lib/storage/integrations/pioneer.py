@@ -1,13 +1,13 @@
 # ==========================================
 # STORAGE MANAGER
-# PIONEER INTEGRATION v1.2
+# PIONEER INTEGRATION v1.3
 # DESIGN:
 # - Deliver Pioneer cargo to the largest existing material Warehouse.
 # - Pick up items from the least-stocked Warehouses first.
 # - Stop when a transfer cannot be completed or verified.
 # ==========================================
 
-from storage.core.query import get_inventory_snapshot
+from storage.core.query import get_outpost_inventory_snapshot
 
 from storage.logistics.transfer import (
     preflight_transfer,
@@ -132,7 +132,7 @@ def get_outpost_warehouses(outpost_id):
 
     try:
 
-        snapshot = get_inventory_snapshot()
+        snapshot = get_outpost_inventory_snapshot(outpost_id)
 
     except Exception as error:
 

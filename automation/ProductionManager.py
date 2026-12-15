@@ -1,5 +1,5 @@
 # ==========================================
-# PRODUCTION MANAGER v1.7
+# PRODUCTION MANAGER v1.9
 #
 # DESIGN:
 # - Manage production for one configured factory.
@@ -206,7 +206,7 @@ def is_machine_available(machine):
     )
 
 
-print("=== PRODUCTION MANAGER v1.7 ===")
+print("=== PRODUCTION MANAGER v1.9 ===")
 print("FACTORY:", FACTORY_KEY)
 print("OUTPOST:", OUTPOST_ID)
 print("SMELTER ITEMS:", len(SMELTER_ITEMS))
@@ -298,6 +298,9 @@ while True:
 
             equipment = inventory["equipment"]
 
+            # Storage data is valid only for this inventory snapshot.
+            storage_cache = {}
+
             update_targets(
                 equipment,
                 ACTIVE_PRODUCTION_ITEMS,
@@ -306,7 +309,8 @@ while True:
                 STOP_THRESHOLD,
                 FABRICATOR_STOCK_ITEMS,
                 STOCK_START_THRESHOLD,
-                STOCK_STOP_THRESHOLD
+                STOCK_STOP_THRESHOLD,
+                storage_cache
             )
 
             # ----------------------------------
@@ -404,7 +408,8 @@ while True:
                             worker_status,
                             SMELTER_CAPACITY,
                             active_requests,
-                            reserved_output
+                            reserved_output,
+                            storage_cache
                         )
 
                         if task is not None:
@@ -419,7 +424,8 @@ while True:
                                 destination_retry_after,
                                 cycle,
                                 DESTINATION_RETRY_DELAY,
-                                request_counter
+                                request_counter,
+                                inventory["snapshot"]
                             )
 
                             if success:
@@ -458,7 +464,8 @@ while True:
                     cycle,
                     SMELTER_CAPACITY,
                     START_THRESHOLD,
-                    STOP_THRESHOLD
+                    STOP_THRESHOLD,
+                    storage_cache
                 )
 
                 # Fabricator stock uses separate thresholds.
@@ -478,7 +485,8 @@ while True:
                         cycle,
                         SMELTER_CAPACITY,
                         STOCK_START_THRESHOLD,
-                        STOCK_STOP_THRESHOLD
+                        STOCK_STOP_THRESHOLD,
+                        storage_cache
                     )
 
                     if stock_task is not None and (
@@ -500,7 +508,8 @@ while True:
                     destination_retry_after,
                     cycle,
                     DESTINATION_RETRY_DELAY,
-                    request_counter
+                    request_counter,
+                    inventory["snapshot"]
                 )
 
                 if not success:
