@@ -1,13 +1,13 @@
 # ==========================================
-# ESSENCE LIQUIFIER v1.2
+# ESSENCE LIQUIFIER v1.3
 #
 # DESIGN:
 # - Detect the host biome automatically.
-# - Support all native lifeform samples across five biomes..
+# - Support all native lifeform samples across five biomes.
 # - Prioritize warehouses with the highest stock for each sample.
 # ==========================================
 
-from storage.core.query import get_outpost_inventory_snapshot
+from storage.core.query import get_outposts_snapshot
 from storage.logistics.transfer import execute_transfer
 
 from production.utils.transfer import transfer_succeeded
@@ -191,7 +191,9 @@ def find_item_sources(equipment_list, item_id):
 
 def get_local_equipment(outpost_id):
 
-    snapshot = get_outpost_inventory_snapshot(outpost_id)
+    snapshot = get_outposts_snapshot(
+        [outpost_id]
+    )
 
     if (
         not isinstance(snapshot, dict)

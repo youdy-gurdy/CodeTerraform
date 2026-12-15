@@ -1,11 +1,11 @@
 # ==========================================
-# SEED RECIPE DISCOVERY v1.0
+# SEED RECIPE DISCOVERY v1.1
 # Exhaustive life-form combination discovery
 # ==========================================
 
 from itertools import combinations
 
-from storage.core.query import get_outpost_inventory_snapshot
+from storage.core.query import get_outposts_snapshot
 from storage.core.destinations import get_destination
 from storage.logistics.adapters import get_item_count
 from storage.logistics.transfer import execute_transfer
@@ -206,7 +206,9 @@ def get_output_seed(machine):
 
 def get_source_warehouse(item_id):
 
-    snapshot = get_outpost_inventory_snapshot(OUTPOST_ID)
+    snapshot = get_outposts_snapshot(
+        [OUTPOST_ID]
+    )
 
     if (
         not snapshot.get("success", False)

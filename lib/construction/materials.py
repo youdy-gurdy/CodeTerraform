@@ -1,9 +1,10 @@
 # ==========================================
-# CONSTRUCTION MATERIALS v1.5
-# Multi-variant cargo loading with live capacity checks
+# CONSTRUCTION MATERIALS v1.6
+# Multi-variant cargo loading with scoped material sources
 # ==========================================
 
-from storage.core.query import get_inventory_snapshot
+from storage.core.query import get_outposts_snapshot
+from storage.core.inventory import HOME_OUTPOST_ID
 from storage.logistics.transfer import execute_transfer
 from storage.integrations.pioneer import get_pioneer_cargo
 
@@ -217,11 +218,42 @@ def get_unmodified_materials(stacks):
     return materials
 
 
-def get_inventory_sources():
+def validate_material_source_outpost_ids(outpost_ids):
+
+    if not isinstance(outpost_ids, (list, tuple)):
+        raise ValueError(
+            "material_source_outpost_ids must be a list or tuple"
+        )
+
+    if not outpost_ids:
+        raise ValueError(
+            "material_source_outpost_ids must not be empty"
+        )
+
+    for outpost_id in outpost_ids:
+
+        if (
+            not isinstance(outpost_id, str)
+            or not outpost_id.strip()
+        ):
+            raise ValueError(
+                "Every material source outpost ID must be a non-empty string"
+            )
+
+    return list(dict.fromkeys(outpost_ids))
+
+
+def get_inventory_sources(material_source_outpost_ids):
 
     try:
 
-        snapshot = get_inventory_snapshot()
+        selected_ids = validate_material_source_outpost_ids(
+            material_source_outpost_ids
+        )
+
+        snapshot = get_outposts_snapshot(
+            selected_ids
+        )
 
     except Exception as error:
 
@@ -240,16 +272,37 @@ def get_inventory_sources():
             + str(snapshot["errors"])
         )
 
+    scanned_outposts = snapshot.get(
+        "scanned_outposts",
+        []
+    )
+
+    if any(
+        outpost_id not in scanned_outposts
+        for outpost_id in selected_ids
+    ):
+
+        return None, (
+            "Inventory snapshot scope mismatch: "
+            + str(selected_ids)
+        )
+
     sources = []
 
     for equipment in snapshot.get("equipment", []):
 
-        if equipment.get("type") != "warehouse":
+        if equipment.get("type") not in (
+            "warehouse",
+            "large_warehouse"
+        ):
             continue
 
         source_id = equipment.get("id")
 
         if not source_id:
+            continue
+
+        if equipment.get("outpost_id") not in selected_ids:
             continue
 
         materials = get_unmodified_materials(
@@ -272,52 +325,47 @@ def get_inventory_sources():
 
         sources.append({
             "id": source_id,
-            "type": "warehouse",
+            "type": equipment.get("type"),
             "outpost_id": equipment.get("outpost_id"),
             "x": x,
             "y": y,
             "materials": materials,
         })
 
-    nocturna_stacks = snapshot.get(
-        "nocturna_stacks"
-    )
+    if HOME_OUTPOST_ID in selected_ids:
 
-    if nocturna_stacks is None:
-        return None, "Nocturna stack data unavailable"
-
-    nocturna_materials = get_unmodified_materials(
-        nocturna_stacks
-    )
-
-    if nocturna_materials:
-
-        home_outpost_id = snapshot.get(
-            "home_outpost_id"
+        nocturna_stacks = snapshot.get(
+            "nocturna_stacks"
         )
 
-        if not home_outpost_id:
-            return None, "Nocturna home outpost is unavailable"
+        if nocturna_stacks is None:
+            return None, "Nocturna stack data unavailable"
 
-        home_x, home_y = get_outpost_position(
-            home_outpost_id
+        nocturna_materials = get_unmodified_materials(
+            nocturna_stacks
         )
 
-        if home_x is None or home_y is None:
+        if nocturna_materials:
 
-            return None, (
-                "Nocturna home position unavailable: "
-                + home_outpost_id
+            home_x, home_y = get_outpost_position(
+                HOME_OUTPOST_ID
             )
 
-        sources.append({
-            "id": "inventory",
-            "type": "inventory",
-            "outpost_id": home_outpost_id,
-            "x": home_x,
-            "y": home_y,
-            "materials": nocturna_materials,
-        })
+            if home_x is None or home_y is None:
+
+                return None, (
+                    "Nocturna home position unavailable: "
+                    + HOME_OUTPOST_ID
+                )
+
+            sources.append({
+                "id": "inventory",
+                "type": "inventory",
+                "outpost_id": HOME_OUTPOST_ID,
+                "x": home_x,
+                "y": home_y,
+                "materials": nocturna_materials,
+            })
 
     return sources, None
 
@@ -454,7 +502,8 @@ def plan_batch(
     outpost_id,
     ordered_jobs,
     base_x,
-    base_y
+    base_y,
+    material_source_outpost_ids
 ):
 
     cargo_counts, cargo_error = get_cargo_counts(
@@ -488,7 +537,9 @@ def plan_batch(
 
     free_capacity = cargo_capacity - cargo_count
 
-    sources, source_error = get_inventory_sources()
+    sources, source_error = get_inventory_sources(
+        material_source_outpost_ids
+    )
 
     if source_error is not None:
 
@@ -648,9 +699,6 @@ def plan_batch(
             base_y
         )
 
-    # Keep the order from the initial construction route.
-    # Re-optimizing every material batch caused repeated route calculations.
-
     return {
         "success": True,
         "status": "ready",
@@ -685,7 +733,6 @@ def load_batch(pioneer, batch_plan, travel_to_source):
 
     for source in batch_plan.get("transfers", []):
 
-        # Avoid traveling to a source if none of its materials can fit.
         possible_items = []
 
         for item in source["items"]:
@@ -755,8 +802,6 @@ def load_batch(pioneer, batch_plan, travel_to_source):
             item_id = item["item_id"]
             planned_quantity = item["quantity"]
 
-            # Re-check after every previous transfer because a transfer
-            # may have consumed one or more empty portable bins.
             available_space, space_error = get_variant_space(
                 pioneer,
                 item_id,
@@ -946,8 +991,6 @@ def load_batch(pioneer, batch_plan, travel_to_source):
 
         return False
 
-    # Mutate the existing list so the controller's batch_jobs reference
-    # receives the reduced, actually buildable job list.
     batch_plan["jobs"][:] = executable_jobs
 
     batch_plan["load_skipped_jobs"] = skipped_jobs

@@ -1,5 +1,5 @@
 # ==========================================
-# WASTE MANAGER v1.0
+# WASTE MANAGER v1.1
 #
 # DESIGN:
 # - Monitor assigned outpost inventory and dispose excess items.
@@ -8,7 +8,7 @@
 # - Recover interrupted disposal from the local input buffer.
 # ==========================================
 
-from storage.core.query import get_outpost_inventory_snapshot
+from storage.core.query import get_outposts_snapshot
 
 
 OUTPOST_ID = "outpost_4"
@@ -254,8 +254,8 @@ def detect_waste_disposal_unit(outpost_id):
 
 def get_outpost_inventory(outpost_id):
 
-    snapshot = get_outpost_inventory_snapshot(
-        outpost_id
+    snapshot = get_outposts_snapshot(
+        [outpost_id]
     )
 
     if not isinstance(snapshot, dict):
@@ -270,7 +270,7 @@ def get_outpost_inventory(outpost_id):
         )
 
     if outpost_id not in snapshot.get(
-        "discovered_outposts", []
+        "scanned_outposts", []
     ):
         raise RuntimeError(
             "OUTPOST_NOT_FOUND_IN_SNAPSHOT: "

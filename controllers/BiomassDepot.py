@@ -1,10 +1,10 @@
 # ==========================================
-# BIOMASS DEPOT v1.0
+# BIOMASS DEPOT v1.1
 # Automatic sample replenishment
 # ==========================================
 
 from storage.core.query import (
-    get_outpost_inventory_snapshot,
+    get_outposts_snapshot,
     get_outpost_counts,
 )
 from storage.logistics.transfer import execute_transfer
@@ -163,8 +163,8 @@ def get_station_count(station, item_id):
 
 def get_destination_counts():
 
-    snapshot = get_outpost_inventory_snapshot(
-        DESTINATION_OUTPOST
+    snapshot = get_outposts_snapshot(
+        [DESTINATION_OUTPOST]
     )
 
     if (
@@ -209,8 +209,8 @@ def get_current_sample(samples, counts):
 
 def get_source_warehouses(outpost_id, item_id):
 
-    snapshot = get_outpost_inventory_snapshot(
-        outpost_id
+    snapshot = get_outposts_snapshot(
+        [outpost_id]
     )
 
     if (

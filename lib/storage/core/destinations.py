@@ -1,6 +1,7 @@
+
 # ==========================================
 # STORAGE MANAGER
-# DESTINATION MANAGER v1.4
+# DESTINATION MANAGER v1.6
 #
 # DESIGN:
 # - Allocate destinations by exact item properties.
@@ -9,7 +10,7 @@
 # - Reuse supplied inventory snapshots to avoid repeated scans.
 # ==========================================
 
-from .query import get_outpost_inventory_snapshot
+from .query import get_outposts_snapshot
 
 
 def properties_match(left, right):
@@ -424,7 +425,7 @@ def get_destinations(
 ):
 
     if snapshot is None:
-        snapshot = get_outpost_inventory_snapshot(outpost_id)
+        snapshot = get_outposts_snapshot([outpost_id])
 
     if not snapshot.get("success", False) or snapshot.get("errors"):
 
@@ -435,13 +436,13 @@ def get_destinations(
             "scan_errors": snapshot.get("errors", []),
         }
 
-    known_outposts = snapshot.get("discovered_outposts", [])
+    scanned_outposts = snapshot.get("scanned_outposts", [])
 
-    if outpost_id not in known_outposts:
+    if outpost_id not in scanned_outposts:
 
         return {
             "success": False,
-            "reason": "Outpost not found",
+            "reason": "Outpost not found in snapshot",
             "items": [],
             "scan_errors": [],
         }

@@ -1,6 +1,6 @@
 # ==========================================
-# CONSTRUCTION CONTROLLER v1.6
-# Battery-aware construction and cargo recovery
+# CONSTRUCTION CONTROLLER v1.7
+# Battery-aware construction with scoped material sources
 # ==========================================
 
 from .planner import (
@@ -29,6 +29,25 @@ from storage.integrations.pioneer import (
     deliver_cargo,
     get_pioneer_cargo,
 )
+
+
+def validate_material_source_outpost_ids(outpost_ids):
+
+    if not isinstance(outpost_ids, (list, tuple)):
+        return None
+
+    if not outpost_ids:
+        return None
+
+    for outpost_id in outpost_ids:
+
+        if (
+            not isinstance(outpost_id, str)
+            or not outpost_id.strip()
+        ):
+            return None
+
+    return list(dict.fromkeys(outpost_ids))
 
 
 def return_cargo_to_base(pioneer, outpost_id):
@@ -101,12 +120,30 @@ def inspect_job_state(blueprint, blueprint_id):
 def run(
     pioneer,
     outpost_id,
+    material_source_outpost_ids,
     excluded_blueprint_ids=None
 ):
 
-    print("=== CONSTRUCTION CONTROLLER V1.6 ===")
+    print("=== CONSTRUCTION CONTROLLER V1.7 ===")
     print("Pioneer:", pioneer.id)
     print("Outpost:", outpost_id)
+
+    source_outpost_ids = validate_material_source_outpost_ids(
+        material_source_outpost_ids
+    )
+
+    if source_outpost_ids is None:
+
+        print(
+            "Construction aborted: material source outpost IDs are required"
+        )
+
+        return False
+
+    print(
+        "Material source outposts:",
+        source_outpost_ids
+    )
 
     excluded_ids = set(
         excluded_blueprint_ids or []
@@ -216,7 +253,8 @@ def run(
             outpost_id,
             route,
             base_x,
-            base_y
+            base_y,
+            source_outpost_ids
         )
 
         if not batch_plan.get("success"):

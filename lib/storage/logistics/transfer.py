@@ -20,7 +20,7 @@ from .adapters import (
 )
 
 from storage.core.destinations import get_destination
-from storage.core.query import get_outpost_inventory_snapshot
+from storage.core.query import get_outposts_snapshot
 
 
 DEFAULT_PIONEER_ID = "pioneer_1"
@@ -587,7 +587,6 @@ def execute_transfer(
             source_id=source_id,
             destination_id=destination_id
         )
-
 
     if (
         destination_type == "terraformer"
@@ -1326,7 +1325,7 @@ def inspect_pioneer_destination(
 
     try:
 
-        snapshot = get_outpost_inventory_snapshot(outpost_id)
+        snapshot = get_outposts_snapshot([outpost_id])
 
     except Exception as error:
 
@@ -1352,7 +1351,7 @@ def inspect_pioneer_destination(
             scan_errors=snapshot.get("errors", [])
         )
 
-    if outpost_id not in snapshot.get("discovered_outposts", []):
+    if outpost_id not in snapshot.get("scanned_outposts", []):
 
         return None, make_result(
             False,

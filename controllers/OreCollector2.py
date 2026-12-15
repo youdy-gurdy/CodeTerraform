@@ -1,5 +1,5 @@
 # ==========================================
-# ORE COLLECTOR 2 v1.3
+# ORE COLLECTOR 2 v1.4
 # Multi-drill ore collection with
 # lowest-inventory-first priority
 # Requires 200 units of warehouse capacity
@@ -7,7 +7,7 @@
 
 from storage.core.destinations import get_destination
 from storage.core.query import (
-    get_outpost_inventory_snapshot,
+    get_outposts_snapshot,
     get_outpost_counts,
 )
 
@@ -201,7 +201,9 @@ def select_target(drills):
         for item_id, drill_id in DRILL_TARGETS
     ]
 
-    snapshot = get_outpost_inventory_snapshot(OUTPOST_ID)
+    snapshot = get_outposts_snapshot(
+        [OUTPOST_ID]
+    )
 
     if not snapshot.get("success", False):
         print("INVENTORY SCAN FAILED:", snapshot.get("errors"))

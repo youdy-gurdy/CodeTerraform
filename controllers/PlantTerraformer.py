@@ -1,6 +1,6 @@
 # ==========================================
 # PLANT TERRAFORMER
-# AUTOMATIC MATERIAL SUPPLY v1.0
+# AUTOMATIC MATERIAL SUPPLY v1.2
 #
 # DESIGN:
 # - Supply Terraformer from Warehouses in the same Outpost.
@@ -11,7 +11,7 @@
 # - Water is supplied separately through the FluidPort.
 # ==========================================
 
-from storage.core.query import get_inventory_snapshot
+from storage.core.query import get_outposts_snapshot
 from storage.logistics.transfer import execute_transfer
 
 
@@ -362,7 +362,9 @@ def supply_batch():
         return False
 
     try:
-        snapshot = get_inventory_snapshot()
+        snapshot = get_outposts_snapshot(
+            [self.outpost.id]
+        )
     except Exception as error:
 
         print(
@@ -380,6 +382,18 @@ def supply_batch():
         print(
             "TERRAFORMER INVENTORY SCAN FAILED:",
             snapshot.get("errors", [])
+        )
+
+        return False
+
+    if self.outpost.id not in snapshot.get(
+        "scanned_outposts",
+        []
+    ):
+
+        print(
+            "TERRAFORMER OUTPOST MISSING FROM SNAPSHOT:",
+            self.outpost.id
         )
 
         return False

@@ -1,13 +1,13 @@
 # ==========================================
 # STORAGE MANAGER
-# INVENTORY QUERY API v1.3
+# INVENTORY QUERY API v1.5
 #
 # DESIGN:
-# - Provide read-only queries for global and outpost inventory.
-# - Use outpost-limited scans for local inventory queries.
-# - Reuse inventory snapshots across multiple queries.
-# - Include Nocturna inventory in home outpost queries.
-# - Perform no transfers or reservations.
+# - Require explicit outpost IDs for every inventory scan.
+# - Use one scoped snapshot API.
+# - Reuse scoped inventory snapshots.
+# - Include Nocturna inventory only when home is scanned.
+# - Provide read-only outpost inventory queries.
 # ==========================================
 
 from storage.core.inventory import (
@@ -16,108 +16,78 @@ from storage.core.inventory import (
 )
 
 
-def _scan():
-    return scan_inventory()
+def _validate_outpost_id(outpost_id):
+
+    if (
+        not isinstance(outpost_id, str)
+        or not outpost_id.strip()
+    ):
+        raise ValueError("A valid outpost_id is required")
 
 
-def _get_material_totals(data):
-    return data.get("material_totals", {})
+def _validate_outpost_ids(outpost_ids):
 
+    if not isinstance(outpost_ids, (list, tuple)):
+        raise ValueError("outpost_ids must be a list or tuple")
 
-def _get_global_totals(data):
-    return (
-        data.get("all_totals", {})
-        .get("material_totals", {})
-    )
+    if not outpost_ids:
+        raise ValueError("outpost_ids must not be empty")
 
-
-def _get_nocturna_totals(data):
-    return (
-        data.get("inventory_totals", {})
-        .get("material_totals", {})
-    )
-
-
-def _get_nocturna_stacks(data):
-
-    inventory = data.get("global_inventory") or {}
-
-    return inventory.get("stacks", [])
+    for outpost_id in outpost_ids:
+        _validate_outpost_id(outpost_id)
 
 
 def _build_snapshot(data):
 
+    global_inventory = data.get("global_inventory")
+
+    nocturna_stacks = (
+        global_inventory.get("stacks", [])
+        if global_inventory is not None
+        else None
+    )
+
+    inventory_totals = data.get("inventory_totals", {})
+
     return {
         "success": data.get("success", False),
-        "global": _get_global_totals(data),
+        "scope": "outposts",
+        "scanned_outposts": data.get("scanned_outposts", []),
         "outposts": data.get("outpost_totals", {}),
-        "equipment": data.get("physical_equipment", []),
-        "nocturna": _get_nocturna_totals(data),
-        "nocturna_stacks": _get_nocturna_stacks(data),
-        "nocturna_count": data.get(
-            "inventory_totals", {}
-        ).get("count", 0),
-        "nocturna_capacity": data.get(
-            "inventory_totals", {}
-        ).get("capacity", 0),
-        "nocturna_space": data.get(
-            "inventory_totals", {}
-        ).get("space", 0),
-        "physical_totals": data.get(
-            "physical_totals", {}
-        ),
-        "home_outpost_id": data.get(
-            "home_outpost_id"
-        ),
-        "discovered_outposts": data.get(
-            "discovered_outposts", []
-        ),
-        "errors": data.get("scan_errors") or []
+        "equipment": data.get("equipment", []),
+        "nocturna": inventory_totals.get("material_totals", {}),
+        "nocturna_stacks": nocturna_stacks,
+        "nocturna_count": inventory_totals.get("count", 0),
+        "nocturna_capacity": inventory_totals.get("capacity", 0),
+        "nocturna_space": inventory_totals.get("space", 0),
+        "physical_totals": data.get("physical_totals", {}),
+        "home_outpost_id": data.get("home_outpost_id"),
+        "errors": data.get("scan_errors") or [],
     }
 
 
-def get_inventory_snapshot():
+def get_outposts_snapshot(outpost_ids):
 
-    data = _scan()
+    _validate_outpost_ids(outpost_ids)
 
-    return _build_snapshot(data)
-
-
-def get_outpost_inventory_snapshot(outpost_id):
-
-    data = scan_inventory([outpost_id])
+    data = scan_inventory(outpost_ids)
 
     return _build_snapshot(data)
-
-
-def get_global_inventory():
-
-    snapshot = get_inventory_snapshot()
-
-    return snapshot["global"]
-
-
-def get_global_count(item_id, snapshot=None):
-
-    if snapshot is None:
-        snapshot = get_inventory_snapshot()
-
-    return snapshot["global"].get(item_id, 0)
 
 
 def get_outpost_inventory(outpost_id, snapshot=None):
 
+    _validate_outpost_id(outpost_id)
+
     if snapshot is None:
-        snapshot = get_outpost_inventory_snapshot(
-            outpost_id
-        )
+        snapshot = get_outposts_snapshot([outpost_id])
 
     outpost = snapshot["outposts"].get(outpost_id)
 
     if outpost is None:
         return {}
 
-    return _get_material_totals(outpost)
+    return outpost.get("material_totals", {})
 
 
 def get_outpost_counts(
@@ -126,14 +96,15 @@ def get_outpost_counts(
     snapshot=None
 ):
 
+    _validate_outpost_id(outpost_id)
+
     if snapshot is None:
-        snapshot = get_outpost_inventory_snapshot(
-            outpost_id
-        )
+        snapshot = get_outposts_snapshot([outpost_id])
 
     outpost = snapshot["outposts"].get(outpost_id)
 
     if outpost is None:
+
         if isinstance(item_ids, str):
             return 0
 
@@ -142,7 +113,7 @@ def get_outpost_counts(
             for item_id in item_ids
         }
 
-    inventory = _get_material_totals(outpost)
+    inventory = outpost.get("material_totals", {})
 
     if isinstance(item_ids, str):
         return inventory.get(item_ids, 0)
@@ -153,58 +124,15 @@ def get_outpost_counts(
     }
 
 
-def get_equipment_inventory(
-    equipment_id,
-    snapshot=None
-):
-
-    if snapshot is None:
-        snapshot = get_inventory_snapshot()
-
-    for equipment in snapshot["equipment"]:
-        if equipment.get("id") == equipment_id:
-            return equipment
-
-    return None
-
-
-def get_equipment_count(
-    equipment_id,
-    item_id,
-    snapshot=None
-):
-
-    equipment = get_equipment_inventory(
-        equipment_id,
-        snapshot
-    )
-
-    if equipment is None:
-        return 0
-
-    total = 0
-
-    for stack in equipment.get("stacks", []):
-
-        stack_item = stack.get(
-            "item_id",
-            stack.get("id")
-        )
-
-        if stack_item == item_id:
-            total += stack.get("count", 0)
-
-    return total
-
-
 def get_nocturna_inventory(snapshot=None):
 
     if snapshot is None:
-        snapshot = get_outpost_inventory_snapshot(
-            HOME_OUTPOST_ID
-        )
+        snapshot = get_outposts_snapshot([HOME_OUTPOST_ID])
 
-    return snapshot["nocturna"]
+    if HOME_OUTPOST_ID not in snapshot.get("scanned_outposts", []):
+        return {}
+
+    return snapshot.get("nocturna", {})
 
 
 def get_nocturna_count(item_id, snapshot=None):
@@ -220,10 +148,10 @@ def check_requirements(
     snapshot=None
 ):
 
+    _validate_outpost_id(outpost_id)
+
     if snapshot is None:
-        snapshot = get_outpost_inventory_snapshot(
-            outpost_id
-        )
+        snapshot = get_outposts_snapshot([outpost_id])
 
     outpost = snapshot["outposts"].get(outpost_id)
 
@@ -235,10 +163,10 @@ def check_requirements(
             "available": {},
             "required": dict(requirements),
             "missing": dict(requirements),
-            "error": "OUTPOST_NOT_FOUND"
+            "error": "OUTPOST_NOT_FOUND",
         }
 
-    inventory = _get_material_totals(outpost)
+    inventory = outpost.get("material_totals", {})
 
     result = {
         "success": True,
@@ -247,7 +175,7 @@ def check_requirements(
         "available": {},
         "required": {},
         "missing": {},
-        "error": None
+        "error": None,
     }
 
     for item_id, required in requirements.items():
@@ -269,37 +197,6 @@ def check_requirements(
     return result
 
 
-def has_item(
-    item_id,
-    required_count=1,
-    snapshot=None
-):
+def get_inventory_report(outpost_ids):
 
-    count = get_global_count(
-        item_id,
-        snapshot
-    )
-
-    return count >= required_count
-
-
-def get_missing_count(
-    item_id,
-    required_count,
-    snapshot=None
-):
-
-    count = get_global_count(
-        item_id,
-        snapshot
-    )
-
-    return max(
-        0,
-        required_count - count
-    )
-
-
-def get_inventory_report():
-
-    return get_inventory_snapshot()
+    return get_outposts_snapshot(outpost_ids)

@@ -1,10 +1,10 @@
 # ==========================================
-# BIOMASS DRONE v1.0
+# BIOMASS DRONE v1.1
 # Sequential sample transportation
 # ==========================================
 
 from storage.core.query import (
-    get_outpost_inventory_snapshot,
+    get_outposts_snapshot,
     get_outpost_counts,
 )
 
@@ -181,8 +181,8 @@ def get_station_stock(station, item_id):
 
 def get_destination_counts():
 
-    snapshot = get_outpost_inventory_snapshot(
-        DESTINATION_OUTPOST
+    snapshot = get_outposts_snapshot(
+        [DESTINATION_OUTPOST]
     )
 
     if (

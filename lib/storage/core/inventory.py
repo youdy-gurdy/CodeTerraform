@@ -1,10 +1,11 @@
 # ==========================================
 # STORAGE MANAGER
-# INVENTORY SCANNER v1.2
+# INVENTORY SCANNER v1.4
 #
 # DESIGN:
-# - Aggregate physical and global inventory data.
-# - Include Nocturna inventory only when home is scanned.
+# - Require explicit outpost IDs.
+# - Scan only requested outposts.
+# - Include Nocturna inventory only when home is requested.
 # - Preserve item variants by exact properties.
 # - Keep inventory operations read-only.
 # ==========================================
@@ -87,119 +88,133 @@ def create_outpost_entry(outpost_id, outpost_name):
     }
 
 
-def discover_outposts():
+def validate_outpost_ids(outpost_ids):
+
+    if not isinstance(outpost_ids, (list, tuple)):
+        raise ValueError("outpost_ids must be a list or tuple")
+
+    if not outpost_ids:
+        raise ValueError("outpost_ids must not be empty")
+
+    for outpost_id in outpost_ids:
+
+        if (
+            not isinstance(outpost_id, str)
+            or not outpost_id.strip()
+        ):
+            raise ValueError("Every outpost ID must be a non-empty string")
+
+    return list(dict.fromkeys(outpost_ids))
+
+
+def resolve_outposts(outpost_ids):
 
     network = get_component("outpost_network")
 
     if network is None:
         raise RuntimeError("Outpost Network unavailable")
 
-    refs = network.outposts()
-    home_ref = network.home()
+    resolved = {}
 
-    outposts = {}
+    for outpost_id in outpost_ids:
 
-    for ref in refs:
+        if outpost_id == HOME_OUTPOST_ID:
 
-        outposts[ref.id] = {
-            "id": ref.id,
-            "name": ref.name,
+            home_ref = network.home()
+
+            resolved[outpost_id] = {
+                "id": outpost_id,
+                "name": home_ref.name,
+            }
+
+            continue
+
+        outpost = get_component(outpost_id)
+
+        if outpost is None:
+            raise ValueError("Outpost not found: " + outpost_id)
+
+        resolved[outpost_id] = {
+            "id": outpost_id,
+            "name": outpost.name(),
         }
 
-    if HOME_OUTPOST_ID not in outposts:
-
-        outposts[HOME_OUTPOST_ID] = {
-            "id": HOME_OUTPOST_ID,
-            "name": home_ref.name,
-        }
-
-    return outposts, HOME_OUTPOST_ID
+    return resolved
 
 
-def scan_inventory(outpost_ids=None):
+def create_failed_scan_result(error):
 
-    scan_errors = []
+    return {
+        "success": False,
+        "detected": 0,
+        "scanned": 0,
+        "scanned_outposts": [],
+        "physical_equipment": [],
+        "physical_totals": create_totals(),
+        "global_inventory": None,
+        "inventory_totals": create_totals(),
+        "outpost_totals": {},
+        "all_totals": {
+            "count": 0,
+            "material_totals": {},
+            "variant_totals": [],
+            "physical_capacity": 0,
+            "physical_space": 0,
+            "inventory_slot_capacity": 0,
+            "inventory_empty_slots": 0,
+        },
+        "material_totals": {},
+        "variant_totals": [],
+        "base_totals": {},
+        "equipment": [],
+        "capacity": 0,
+        "count": 0,
+        "space": 0,
+        "home_outpost_id": HOME_OUTPOST_ID,
+        "scan_errors": [{
+            "equipment_id": "outpost_scan",
+            "equipment_name": "Outpost Scan",
+            "error": str(error),
+        }],
+    }
+
+
+def scan_inventory(outpost_ids):
+
+    selected_ids = validate_outpost_ids(outpost_ids)
 
     try:
 
-        discovered_outposts, home_id = discover_outposts()
+        requested_outposts = resolve_outposts(
+            selected_ids
+        )
 
     except Exception as error:
 
-        return {
-            "success": False,
-            "detected": 0,
-            "scanned": 0,
-            "physical_equipment": [],
-            "physical_totals": create_totals(),
-            "global_inventory": None,
-            "inventory_totals": create_totals(),
-            "outpost_totals": {},
-            "all_totals": {
-                "count": 0,
-                "material_totals": {},
-                "variant_totals": [],
-                "physical_capacity": 0,
-                "physical_space": 0,
-                "inventory_slot_capacity": 0,
-                "inventory_empty_slots": 0,
-            },
-            "material_totals": {},
-            "variant_totals": [],
-            "base_totals": {},
-            "equipment": [],
-            "capacity": 0,
-            "count": 0,
-            "space": 0,
-            "scan_errors": [{
-                "equipment_id": "outpost_network",
-                "equipment_name": "Outpost Network",
-                "error": str(error),
-            }],
-        }
-
-    if outpost_ids is None:
-
-        selected_ids = list(discovered_outposts.keys())
-
-    else:
-
-        selected_ids = list(dict.fromkeys(outpost_ids))
-
-        for outpost_id in selected_ids:
-
-            if outpost_id not in discovered_outposts:
-
-                scan_errors.append({
-                    "equipment_id": outpost_id,
-                    "equipment_name": outpost_id,
-                    "error": "Outpost not found in Outpost Network",
-                })
-
-        selected_ids = [
-            outpost_id
-            for outpost_id in selected_ids
-            if outpost_id in discovered_outposts
-        ]
+        return create_failed_scan_result(error)
 
     outpost_totals = {}
 
     for outpost_id in selected_ids:
 
-        ref = discovered_outposts[outpost_id]
+        outpost = requested_outposts[outpost_id]
 
         outpost_totals[outpost_id] = create_outpost_entry(
             outpost_id,
-            ref["name"]
+            outpost["name"]
         )
 
-    equipment_list = []
+    scan_errors = []
 
     try:
 
-        equipment_list = build_equipment_master(selected_ids)
+        equipment_list = build_equipment_master(
+            selected_ids
+        )
 
     except Exception as error:
+
+        equipment_list = []
 
         scan_errors.append({
             "equipment_id": "equipment_master",
@@ -232,10 +247,9 @@ def scan_inventory(outpost_ids=None):
             outpost_id = result["outpost_id"]
 
             if outpost_id not in outpost_totals:
-
-                outpost_totals[outpost_id] = create_outpost_entry(
-                    outpost_id,
-                    result["outpost_name"]
+                raise RuntimeError(
+                    "Equipment returned for an unrequested outpost: "
+                    + str(outpost_id)
                 )
 
             base = outpost_totals[outpost_id]
@@ -278,7 +292,7 @@ def scan_inventory(outpost_ids=None):
     global_inventory = None
     inventory_totals = create_totals()
 
-    if home_id in selected_ids:
+    if HOME_OUTPOST_ID in selected_ids:
 
         try:
 
@@ -310,10 +324,10 @@ def scan_inventory(outpost_ids=None):
 
     if (
         global_inventory is not None
-        and home_id in outpost_totals
+        and HOME_OUTPOST_ID in outpost_totals
     ):
 
-        home = outpost_totals[home_id]
+        home = outpost_totals[HOME_OUTPOST_ID]
 
         home["count"] += global_inventory["count"]
 
@@ -382,13 +396,13 @@ def scan_inventory(outpost_ids=None):
             + (1 if global_inventory is not None else 0)
         ),
         "scanned": len(scanned_equipment),
+        "scanned_outposts": list(selected_ids),
         "physical_equipment": physical_equipment,
         "physical_totals": physical_totals,
         "global_inventory": global_inventory,
         "inventory_totals": inventory_totals,
         "outpost_totals": outpost_totals,
-        "home_outpost_id": home_id,
-        "discovered_outposts": list(discovered_outposts.keys()),
+        "home_outpost_id": HOME_OUTPOST_ID,
         "all_totals": all_totals,
         "material_totals": all_material_totals,
         "variant_totals": all_variant_totals,

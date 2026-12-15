@@ -1,6 +1,6 @@
 # ==========================================
 # PRODUCTION
-# INVENTORY v1.4
+# INVENTORY v1.6
 #
 # DESIGN:
 # - Query inventory for the assigned outpost.
@@ -10,7 +10,7 @@
 # ==========================================
 
 from storage.core.query import (
-    get_outpost_inventory_snapshot,
+    get_outposts_snapshot,
     get_outpost_inventory,
 )
 
@@ -18,8 +18,8 @@ from storage.core.query import (
 def get_inventory(outpost_id):
 
     try:
-        snapshot = get_outpost_inventory_snapshot(
-            outpost_id
+        snapshot = get_outposts_snapshot(
+            [outpost_id]
         )
 
     except Exception as error:
@@ -40,6 +40,18 @@ def get_inventory(outpost_id):
         )
         return None
 
+    scanned_outposts = snapshot.get(
+        "scanned_outposts",
+        []
+    )
+
+    if outpost_id not in scanned_outposts:
+        print(
+            "OUTPOST NOT FOUND IN SNAPSHOT:",
+            outpost_id
+        )
+        return None
+
     try:
         material_totals = get_outpost_inventory(
             outpost_id,
@@ -56,18 +68,6 @@ def get_inventory(outpost_id):
     if not isinstance(material_totals, dict):
         print(
             "INVALID OUTPOST INVENTORY:",
-            outpost_id
-        )
-        return None
-
-    discovered_outposts = snapshot.get(
-        "discovered_outposts",
-        []
-    )
-
-    if outpost_id not in discovered_outposts:
-        print(
-            "OUTPOST NOT FOUND IN SNAPSHOT:",
             outpost_id
         )
         return None

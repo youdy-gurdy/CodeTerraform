@@ -1,14 +1,14 @@
 # ==========================================
 # PRODUCTION
-# INPUT LOADER v1.0
+# INPUT LOADER v1.2
 #
 # DESIGN:
-# - Load recipe inputs from outpost inventory.
+# - Load recipe inputs from the assigned outpost.
 # - Validate material availability and input capacity.
 # - Transfer required inputs without reservations.
 # ==========================================
 
-from storage.core.query import get_outpost_inventory_snapshot
+from storage.core.query import get_outposts_snapshot
 from storage.logistics.transfer import execute_transfer
 
 from production.utils.transfer import transfer_succeeded
@@ -87,7 +87,9 @@ def load_recipe_inputs(
     ):
         return False, "Invalid input capacity"
 
-    snapshot = get_outpost_inventory_snapshot(outpost_id)
+    snapshot = get_outposts_snapshot(
+        [outpost_id]
+    )
 
     if (
         not isinstance(snapshot, dict)
@@ -95,6 +97,12 @@ def load_recipe_inputs(
         or snapshot.get("errors")
     ):
         return False, "Inventory scan failed"
+
+    if outpost_id not in snapshot.get(
+        "scanned_outposts",
+        []
+    ):
+        return False, "Outpost not found in inventory snapshot"
 
     equipment_list = [
         equipment

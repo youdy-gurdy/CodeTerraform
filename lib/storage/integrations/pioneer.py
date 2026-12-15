@@ -7,7 +7,7 @@
 # - Stop when a transfer cannot be completed or verified.
 # ==========================================
 
-from storage.core.query import get_outpost_inventory_snapshot
+from storage.core.query import get_outposts_snapshot
 
 from storage.logistics.transfer import (
     preflight_transfer,
@@ -132,7 +132,7 @@ def get_outpost_warehouses(outpost_id):
 
     try:
 
-        snapshot = get_outpost_inventory_snapshot(outpost_id)
+        snapshot = get_outposts_snapshot([outpost_id])
 
     except Exception as error:
 
@@ -161,7 +161,7 @@ def get_outpost_warehouses(outpost_id):
             )
         )
 
-    if outpost_id not in snapshot.get("discovered_outposts", []):
+    if outpost_id not in snapshot.get("scanned_outposts", []):
 
         return None, make_result(
             False,
