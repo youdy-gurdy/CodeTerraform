@@ -41,10 +41,13 @@ def get_stack_properties(stack):
 
 def stack_matches(stack, item_id, properties):
 
-    return (
-        stack.id == item_id
-        and get_stack_properties(stack) == properties
-    )
+    if stack.id != item_id:
+        return False
+
+    if properties is None:
+        return True
+
+    return get_stack_properties(stack) == properties
 
 
 def get_item_count(container, item_id, properties=None):
