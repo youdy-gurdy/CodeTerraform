@@ -7,7 +7,6 @@ from itertools import combinations
 
 from storage.core.query import get_outposts_snapshot
 from storage.core.destinations import get_destination
-from storage.logistics.adapters import get_item_count
 from storage.logistics.transfer import execute_transfer
 
 
@@ -28,6 +27,23 @@ def get_value(obj, key, default=None):
         return obj.get(key, default)
 
     return getattr(obj, key, default)
+
+
+def get_item_count(container, item_id, properties=None):
+
+    total = 0
+
+    for stack in container.stacks():
+
+        if stack.id != item_id:
+            continue
+
+        if properties is not None and getattr(stack, "properties", None) != properties:
+            continue
+
+        total += stack.count
+
+    return total
 
 
 def make_initial_state(life_forms):

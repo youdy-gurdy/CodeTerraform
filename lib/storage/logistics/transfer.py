@@ -11,9 +11,12 @@
 # - Detect duplicate material variant slots after delivery.
 # ==========================================
 
-from .adapters import (
+from .adapters.registry import (
     get_source_adapter,
     get_destination_adapter,
+)
+
+from .adapters.common import (
     get_item_count,
     is_battery_item,
     transfer_input,
