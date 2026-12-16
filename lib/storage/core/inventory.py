@@ -1,6 +1,6 @@
 # ==========================================
 # STORAGE MANAGER
-# INVENTORY SCANNER v1.4
+# INVENTORY SCANNER v1.5
 #
 # DESIGN:
 # - Require explicit outpost IDs.
@@ -10,11 +10,11 @@
 # - Keep inventory operations read-only.
 # ==========================================
 
-from .equipment import build_equipment_master
+from .equipment import (
+    build_equipment_master,
+    get_home_outpost_reference,
+)
 from .scanners import scan_equipment, scan_global_inventory
-
-
-HOME_OUTPOST_ID = "outpost_home"
 
 
 def add_material_totals(target, stacks):
@@ -107,23 +107,21 @@ def validate_outpost_ids(outpost_ids):
     return list(dict.fromkeys(outpost_ids))
 
 
-def resolve_outposts(outpost_ids):
+def resolve_outposts(outpost_ids, home_ref):
 
-    network = get_component("outpost_network")
+    if home_ref is None:
+        raise RuntimeError("Home outpost unavailable")
 
-    if network is None:
-        raise RuntimeError("Outpost Network unavailable")
+    home_outpost_id = home_ref.id
 
     resolved = {}
 
     for outpost_id in outpost_ids:
 
-        if outpost_id == HOME_OUTPOST_ID:
-
-            home_ref = network.home()
+        if outpost_id == home_outpost_id:
 
             resolved[outpost_id] = {
-                "id": outpost_id,
+                "id": home_outpost_id,
                 "name": home_ref.name,
             }
 
@@ -142,7 +140,7 @@ def resolve_outposts(outpost_ids):
     return resolved
 
 
-def create_failed_scan_result(error):
+def create_failed_scan_result(error, home_outpost_id=None):
 
     return {
         "success": False,
@@ -170,7 +168,7 @@ def create_failed_scan_result(error):
         "capacity": 0,
         "count": 0,
         "space": 0,
-        "home_outpost_id": HOME_OUTPOST_ID,
+        "home_outpost_id": home_outpost_id,
         "scan_errors": [{
             "equipment_id": "outpost_scan",
             "equipment_name": "Outpost Scan",
@@ -183,15 +181,29 @@ def scan_inventory(outpost_ids):
 
     selected_ids = validate_outpost_ids(outpost_ids)
 
+    home_ref = None
+    home_outpost_id = None
+
     try:
 
+        home_ref = get_home_outpost_reference()
+
+        if home_ref is None:
+            raise RuntimeError("Home outpost unavailable")
+
+        home_outpost_id = home_ref.id
+
         requested_outposts = resolve_outposts(
-            selected_ids
+            selected_ids,
+            home_ref
         )
 
     except Exception as error:
 
-        return create_failed_scan_result(error)
+        return create_failed_scan_result(
+            error,
+            home_outpost_id
+        )
 
     outpost_totals = {}
 
@@ -209,7 +221,8 @@ def scan_inventory(outpost_ids):
     try:
 
         equipment_list = build_equipment_master(
-            selected_ids
+            selected_ids,
+            home_ref
         )
 
     except Exception as error:
@@ -292,7 +305,7 @@ def scan_inventory(outpost_ids):
     global_inventory = None
     inventory_totals = create_totals()
 
-    if HOME_OUTPOST_ID in selected_ids:
+    if home_outpost_id in selected_ids:
 
         try:
 
@@ -324,10 +337,10 @@ def scan_inventory(outpost_ids):
 
     if (
         global_inventory is not None
-        and HOME_OUTPOST_ID in outpost_totals
+        and home_outpost_id in outpost_totals
     ):
 
-        home = outpost_totals[HOME_OUTPOST_ID]
+        home = outpost_totals[home_outpost_id]
 
         home["count"] += global_inventory["count"]
 
@@ -402,7 +415,7 @@ def scan_inventory(outpost_ids):
         "global_inventory": global_inventory,
         "inventory_totals": inventory_totals,
         "outpost_totals": outpost_totals,
-        "home_outpost_id": HOME_OUTPOST_ID,
+        "home_outpost_id": home_outpost_id,
         "all_totals": all_totals,
         "material_totals": all_material_totals,
         "variant_totals": all_variant_totals,

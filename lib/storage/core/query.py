@@ -1,6 +1,6 @@
 # ==========================================
 # STORAGE MANAGER
-# INVENTORY QUERY API v1.5
+# INVENTORY QUERY API v1.6
 #
 # DESIGN:
 # - Require explicit outpost IDs for every inventory scan.
@@ -10,8 +10,10 @@
 # - Provide read-only outpost inventory queries.
 # ==========================================
 
+from storage.core.equipment import (
+    get_home_outpost_reference,
+)
 from storage.core.inventory import (
-    HOME_OUTPOST_ID,
     scan_inventory,
 )
 
@@ -127,9 +129,22 @@ def get_outpost_counts(
 def get_nocturna_inventory(snapshot=None):
 
     if snapshot is None:
-        snapshot = get_outposts_snapshot([HOME_OUTPOST_ID])
 
-    if HOME_OUTPOST_ID not in snapshot.get("scanned_outposts", []):
+        home_ref = get_home_outpost_reference()
+
+        if home_ref is None:
+            return {}
+
+        snapshot = get_outposts_snapshot([
+            home_ref.id
+        ])
+
+    home_outpost_id = snapshot.get("home_outpost_id")
+
+    if home_outpost_id is None:
+        return {}
+
+    if home_outpost_id not in snapshot.get("scanned_outposts", []):
         return {}
 
     return snapshot.get("nocturna", {})

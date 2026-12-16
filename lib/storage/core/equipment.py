@@ -1,6 +1,6 @@
 # ==========================================
 # STORAGE MANAGER
-# EQUIPMENT MASTER v1.1
+# EQUIPMENT MASTER v1.2
 #
 # DESIGN:
 # - Discover storage equipment through the registry.
@@ -11,19 +11,26 @@
 from .registry import get_equipment_types
 
 
-HOME_OUTPOST_ID = "outpost_home"
+def get_home_outpost_reference():
+
+    network = get_component("outpost_network")
+
+    if network is None:
+        return None
+
+    return network.home()
 
 
-def get_outpost_reference(outpost_id):
+def get_outpost_reference(outpost_id, home_ref=None):
 
-    if outpost_id == HOME_OUTPOST_ID:
+    if home_ref is None:
+        home_ref = get_home_outpost_reference()
 
-        network = get_component("outpost_network")
-
-        if network is None:
-            return None
-
-        return network.home()
+    if (
+        home_ref is not None
+        and outpost_id == home_ref.id
+    ):
+        return home_ref
 
     return get_component(outpost_id)
 
@@ -38,17 +45,21 @@ def get_outpost_name(outpost):
     return name
 
 
-def build_equipment_master(outpost_ids):
+def build_equipment_master(outpost_ids, home_ref=None):
 
     master = []
     equipment_types = get_equipment_types()
+
+    if home_ref is None:
+        home_ref = get_home_outpost_reference()
 
     for outpost_id in outpost_ids:
 
         try:
 
             outpost = get_outpost_reference(
-                outpost_id
+                outpost_id,
+                home_ref
             )
 
             if outpost is None:
