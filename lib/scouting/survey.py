@@ -1,6 +1,6 @@
 # ==========================================
 # SCOUT SURVEY v1.1
-# Sonar scanning and target POI verification
+# Sonar scanning and seismic oil surveying
 # ==========================================
 
 COMPLETED_SCAN_STATUSES = (
@@ -18,6 +18,51 @@ def _append_unique(entries, entry):
 
     if normalized not in entries:
         entries.append(normalized)
+        return True
+
+    return False
+
+
+def _get_site_kind(site):
+
+    kind = site.kind
+
+    if callable(kind):
+        return kind()
+
+    return kind
+
+
+def _record_survey_result(
+    site,
+    survey_result,
+    tier_history,
+    survey_results
+):
+
+    survey_results.append(
+        (site, survey_result)
+    )
+
+    if survey_result.status == "ok":
+
+        _append_unique(
+            tier_history["surveyed"],
+            [site.id, site.x, site.y]
+        )
+
+        return 1, 0
+
+    _append_unique(
+        tier_history["blocked"],
+        [
+            site.x,
+            site.y,
+            survey_result.status
+        ]
+    )
+
+    return 0, 1
 
 
 def scan_and_survey(
@@ -26,7 +71,8 @@ def scan_and_survey(
     target_y,
     attempted,
     tier_history,
-    save_state
+    save_state,
+    seismic_mode=False
 ):
 
     result = sonar.scan()
@@ -34,73 +80,111 @@ def scan_and_survey(
     attempted.add((target_x, target_y))
 
     survey_results = []
+    seismic_results = []
+
     survey_success = 0
     survey_failure = 0
-    history_changed = False
 
-    target_status = "scan_incomplete"
-    target_blocked_reason = None
-    target_blocked_message = None
+    history_changed = False
 
     if result.status not in COMPLETED_SCAN_STATUSES:
 
         return {
             "result": result,
             "survey_results": survey_results,
+            "seismic_results": seismic_results,
             "survey_success": survey_success,
             "survey_failure": survey_failure,
-            "target_status": target_status,
-            "target_blocked_reason": target_blocked_reason,
-            "target_blocked_message": target_blocked_message,
-            "completed": False
+            "completed": False,
+            "seismic_mode": seismic_mode
         }
 
-    target_found = False
+    if seismic_mode:
 
-    for site in result.sites:
-
-        if site.x == target_x and site.y == target_y:
-            target_found = True
-
-        survey_result = sonar.survey(site)
-
-        survey_results.append(
-            (site, survey_result)
+        history_changed |= _append_unique(
+            tier_history["seismic_attempted"],
+            [target_x, target_y]
         )
 
-        if survey_result.status == "ok":
+    if seismic_mode:
 
-            survey_success += 1
+        for site in result.sites:
 
-            before = len(tier_history["surveyed"])
+            if _get_site_kind(site) != "inert":
+                continue
 
-            _append_unique(
-                tier_history["surveyed"],
-                [site.id, site.x, site.y]
+            coordinates = (site.x, site.y)
+
+            attempted.add(coordinates)
+
+            history_changed |= _append_unique(
+                tier_history["seismic_attempted"],
+                [site.x, site.y]
             )
 
-            if len(tier_history["surveyed"]) != before:
+            seismic_status = site.seismic_status
+
+            if seismic_status == "dry":
+
+                history_changed |= _append_unique(
+                    tier_history["dry"],
+                    [site.x, site.y]
+                )
+
+                seismic_results.append(
+                    (site, seismic_status, None)
+                )
+
+                continue
+
+            if seismic_status == "potential":
+
+                history_changed |= _append_unique(
+                    tier_history["potential"],
+                    [site.id, site.x, site.y]
+                )
+
+                survey_result = sonar.survey(site)
+
+                success, failure = _record_survey_result(
+                    site,
+                    survey_result,
+                    tier_history,
+                    survey_results
+                )
+
+                survey_success += success
+                survey_failure += failure
+
+                seismic_results.append(
+                    (site, seismic_status, survey_result)
+                )
+
                 history_changed = True
 
-        else:
+                continue
 
-            survey_failure += 1
-
-            before = len(tier_history["blocked"])
-
-            _append_unique(
-                tier_history["blocked"],
-                [
-                    site.x,
-                    site.y,
-                    survey_result.status
-                ]
+            seismic_results.append(
+                (site, seismic_status, None)
             )
 
-            if len(tier_history["blocked"]) != before:
-                history_changed = True
+    else:
 
-    target_blocked = False
+        for site in result.sites:
+
+            survey_result = sonar.survey(site)
+
+            success, failure = _record_survey_result(
+                site,
+                survey_result,
+                tier_history,
+                survey_results
+            )
+
+            survey_success += success
+            survey_failure += failure
+
+            history_changed = True
 
     for contact in result.blocked:
 
@@ -108,9 +192,7 @@ def scan_and_survey(
 
         attempted.add(coordinates)
 
-        before = len(tier_history["blocked"])
-
-        _append_unique(
+        history_changed |= _append_unique(
             tier_history["blocked"],
             [
                 contact.x,
@@ -119,35 +201,12 @@ def scan_and_survey(
             ]
         )
 
-        if len(tier_history["blocked"]) != before:
-            history_changed = True
-
-        if coordinates == (target_x, target_y):
-
-            target_blocked = True
-            target_blocked_reason = contact.reason
-            target_blocked_message = contact.message
-
         if contact.reason == "wrong_scanner":
 
-            before = len(tier_history["deferred"])
-
-            _append_unique(
+            history_changed |= _append_unique(
                 tier_history["deferred"],
                 [contact.x, contact.y]
             )
-
-            if len(tier_history["deferred"]) != before:
-                history_changed = True
-
-    if target_found:
-        target_status = "identified"
-
-    elif target_blocked:
-        target_status = "blocked"
-
-    else:
-        target_status = "not_returned"
 
     if history_changed:
         save_state()
@@ -155,10 +214,9 @@ def scan_and_survey(
     return {
         "result": result,
         "survey_results": survey_results,
+        "seismic_results": seismic_results,
         "survey_success": survey_success,
         "survey_failure": survey_failure,
-        "target_status": target_status,
-        "target_blocked_reason": target_blocked_reason,
-        "target_blocked_message": target_blocked_message,
-        "completed": True
+        "completed": True,
+        "seismic_mode": seismic_mode
     }

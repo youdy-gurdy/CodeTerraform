@@ -1,6 +1,6 @@
 # ==========================================
-# SCOUT STATE v1.0
-# Persistent tier-specific exploration state
+# SCOUT STATE v1.1
+# Persistent sonar and seismic exploration state
 # ==========================================
 
 STATE_KEY = "scout.exploration.sonar_results"
@@ -8,7 +8,10 @@ STATE_KEY = "scout.exploration.sonar_results"
 HISTORY_FIELDS = (
     "surveyed",
     "blocked",
-    "deferred"
+    "deferred",
+    "seismic_attempted",
+    "dry",
+    "potential"
 )
 
 
@@ -17,7 +20,10 @@ def _create_history():
     return {
         "surveyed": [],
         "blocked": [],
-        "deferred": []
+        "deferred": [],
+        "seismic_attempted": [],
+        "dry": [],
+        "potential": []
     }
 
 
@@ -82,6 +88,11 @@ def get_tier_history(histories, sonar_tier):
     if tier_name not in histories:
         histories[tier_name] = _create_history()
 
+    else:
+        histories[tier_name] = _normalize_history(
+            histories[tier_name]
+        )
+
     return tier_name, histories[tier_name]
 
 
@@ -90,6 +101,25 @@ def get_deferred_coordinates(history):
     coordinates = set()
 
     for entry in history["deferred"]:
+
+        if not isinstance(entry, (list, tuple)):
+            continue
+
+        if len(entry) != 2:
+            continue
+
+        coordinates.add(
+            (entry[0], entry[1])
+        )
+
+    return coordinates
+
+
+def get_seismic_attempted_coordinates(history):
+
+    coordinates = set()
+
+    for entry in history["seismic_attempted"]:
 
         if not isinstance(entry, (list, tuple)):
             continue

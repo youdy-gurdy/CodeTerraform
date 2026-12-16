@@ -1,6 +1,6 @@
 # ==========================================
-# SCOUT EXPLORATION v1.1
-# Multi-POI exploration orchestration
+# SCOUT EXPLORATION v1.2
+# Multi-POI exploration with seismic survey support
 # ==========================================
 
 from vehicle.navigation import travel_to, return_to_base
@@ -9,7 +9,8 @@ from .state import (
     load_sonar_results,
     save_sonar_results,
     get_tier_history,
-    get_deferred_coordinates
+    get_deferred_coordinates,
+    get_seismic_attempted_coordinates
 )
 
 from .survey import scan_and_survey
@@ -18,14 +19,30 @@ from .reporting import (
     show_poi_summary,
     report_scan,
     report_target_status,
-    report_sortie_progress
+    report_sortie_progress,
+    report_seismic_summary
 )
 
 
 SCAN_MARGIN = 10
 
 
-def find_nearest_poi(nocturna, pioneer, attempted):
+def get_point_kind(point):
+
+    kind = point.kind
+
+    if callable(kind):
+        return kind()
+
+    return kind
+
+
+def find_nearest_poi(
+    nocturna,
+    pioneer,
+    attempted,
+    seismic_mode=False
+):
 
     points = nocturna.points_of_interest()
 
@@ -34,13 +51,20 @@ def find_nearest_poi(nocturna, pioneer, attempted):
 
     for point in points:
 
-        if point.scanned:
-            continue
-
         coordinates = (point.x, point.y)
 
         if coordinates in attempted:
             continue
+
+        if seismic_mode:
+
+            if get_point_kind(point) != "inert":
+                continue
+
+        else:
+
+            if point.scanned:
+                continue
 
         distance = pioneer.nav.get_distance_to(
             point.x,
@@ -59,7 +83,7 @@ def get_poi_status(nocturna, x, y):
     for point in nocturna.points_of_interest():
 
         if point.x == x and point.y == y:
-            return point.scanned, point.kind
+            return point.scanned, get_point_kind(point)
 
     return None, None
 
@@ -81,16 +105,30 @@ def run(
 
     histories = load_sonar_results(notebook)
 
+    sonar_tier = sonar.tier()
+
     tier_name, tier_history = get_tier_history(
         histories,
-        sonar.tier()
+        sonar_tier
+    )
+
+    seismic_mode = (
+        str(sonar_tier).lower() == "seismic"
     )
 
     deferred_contacts = get_deferred_coordinates(
         tier_history
     )
 
-    attempted = set(deferred_contacts)
+    if seismic_mode:
+
+        attempted = get_seismic_attempted_coordinates(
+            tier_history
+        )
+
+    else:
+
+        attempted = set(deferred_contacts)
 
     def save_state():
 
@@ -108,9 +146,15 @@ def run(
         sonar_range - SCAN_MARGIN
     )
 
-    print("=== SCOUT AUTO EXPLORATION V1.0 ===")
+    print("=== SCOUT AUTO EXPLORATION V1.2 ===")
     print("Return base:", base_x, base_y)
-    print("Mode: Multi-POI exploration")
+
+    if seismic_mode:
+        print("Mode: Seismic oil exploration")
+        print("Target: Inert geological anomalies")
+    else:
+        print("Mode: Multi-POI exploration")
+
     print("Sonar history:", tier_name)
     print("Loaded deferred contacts:", len(deferred_contacts))
 
@@ -118,12 +162,17 @@ def run(
     print("Sonar range:", sonar_range, "m")
     print("Approach distance:", approach_distance, "m")
     print("Hardness limit:", sonar.hardness_limit())
-    print("Survey tier:", sonar.tier())
+    print("Survey tier:", sonar_tier)
     print("==============================")
 
     print("Tier surveyed:", len(tier_history["surveyed"]))
     print("Tier blocked:", len(tier_history["blocked"]))
     print("Tier deferred:", len(tier_history["deferred"]))
+
+    if seismic_mode:
+        print("Seismic attempted:", len(tier_history["seismic_attempted"]))
+        print("Seismic dry sites:", len(tier_history["dry"]))
+        print("Seismic potential sites:", len(tier_history["potential"]))
 
     def return_and_charge():
 
@@ -157,7 +206,8 @@ def run(
         nearest, distance_to_target = find_nearest_poi(
             nocturna,
             pioneer,
-            attempted
+            attempted,
+            seismic_mode
         )
 
         if nearest is None:
@@ -167,7 +217,14 @@ def run(
             return_and_charge()
 
             print("=== EXPLORATION PAUSED ===")
-            show_poi_summary(nocturna, journal)
+
+            if seismic_mode:
+
+                report_seismic_summary(tier_history)
+
+            else:
+
+                show_poi_summary(nocturna, journal)
 
             print(
                 "Deferred contacts for this tier:",
@@ -263,7 +320,8 @@ def run(
             target_y,
             attempted,
             tier_history,
-            save_state
+            save_state,
+            seismic_mode
         )
 
         report_scan(scan_data)
@@ -290,6 +348,12 @@ def run(
             pioneer.battery
         )
 
-        show_poi_summary(nocturna, journal)
+        if seismic_mode:
+
+            report_seismic_summary(tier_history)
+
+        else:
+
+            show_poi_summary(nocturna, journal)
 
         print("Searching for next POI")
