@@ -1,12 +1,11 @@
-
 # ==========================================
 # STORAGE MANAGER
-# DESTINATION MANAGER v1.6
+# DESTINATION MANAGER v1.7
 #
 # DESIGN:
 # - Allocate destinations by exact item properties.
 # - Prioritize existing matching material slots.
-# - Support multiple destination requests without reservations.
+# - Track reserved empty slots across related destination requests.
 # - Reuse supplied inventory snapshots to avoid repeated scans.
 # ==========================================
 
@@ -69,7 +68,13 @@ def normalize_requests(items):
     return requests
 
 
-def allocate_destinations(equipment_list, requests):
+def allocate_destinations(
+    equipment_list,
+    requests,
+    reserved_slots=None
+):
+
+    reserved_slots = reserved_slots or {}
 
     results = []
 
@@ -90,8 +95,10 @@ def allocate_destinations(equipment_list, requests):
 
         if equipment_type == "warehouse":
 
-            warehouse_empty_slots[equipment_id] = (
+            warehouse_empty_slots[equipment_id] = max(
+                0,
                 equipment.get("empty_slots", 0)
+                - reserved_slots.get(equipment_id, 0)
             )
 
         for stack in equipment.get("stacks", []):
@@ -367,6 +374,7 @@ def allocate_destinations(equipment_list, requests):
                     if (
                         not equipment["is_empty"]
                         or equipment_id in used_equipment
+                        or reserved_slots.get(equipment_id, 0) > 0
                     ):
                         continue
 
@@ -421,7 +429,8 @@ def get_destinations(
     outpost_id,
     items,
     allowed_types=None,
-    snapshot=None
+    snapshot=None,
+    reserved_slots=None
 ):
 
     if snapshot is None:
@@ -463,7 +472,8 @@ def get_destinations(
 
     results = allocate_destinations(
         equipment_list,
-        requests
+        requests,
+        reserved_slots
     )
 
     success = all(
@@ -489,7 +499,8 @@ def get_destination(
     quantity,
     properties=None,
     allowed_types=None,
-    snapshot=None
+    snapshot=None,
+    reserved_slots=None
 ):
 
     result = get_destinations(
@@ -502,7 +513,8 @@ def get_destination(
             }
         ],
         allowed_types,
-        snapshot
+        snapshot,
+        reserved_slots
     )
 
     item_result = (

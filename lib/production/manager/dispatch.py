@@ -1,6 +1,6 @@
 # ==========================================
 # PRODUCTION
-# DISPATCH v1.6
+# DISPATCH v1.7
 #
 # DESIGN:
 # - Select production tasks and dispatch validated production requests.
@@ -9,6 +9,10 @@
 from storage.core.destinations import get_destination
 
 from production.manager.inventory import get_item_storage
+
+
+_destination_reservation_snapshot = None
+_reserved_destination_slots = {}
 
 
 def validate_recipe(recipe_data):
@@ -521,7 +525,8 @@ def check_output_destination(
     outpost_id,
     item_id,
     quantity,
-    snapshot=None
+    snapshot=None,
+    reserved_slots=None
 ):
 
     try:
@@ -530,7 +535,8 @@ def check_output_destination(
             outpost_id,
             item_id,
             quantity,
-            snapshot=snapshot
+            snapshot=snapshot,
+            reserved_slots=reserved_slots
         )
 
     except Exception as error:
@@ -557,16 +563,7 @@ def check_output_destination(
     ):
         return None
 
-    if allocated != quantity or unallocated != 0:
-
-        print(
-            "DESTINATION CAPACITY INSUFFICIENT:",
-            item_id,
-            "REQUESTED =", quantity,
-            "ALLOCATED =", allocated,
-            "UNALLOCATED =", unallocated
-        )
-
+    if allocated <= 0:
         return None
 
     destinations = result.get("destinations", [])
@@ -584,6 +581,7 @@ def check_output_destination(
     return {
         "equipment_id": equipment_id,
         "quantity": allocated,
+        "slot_count": destination.get("slot_count", 0),
     }
 
 
@@ -639,26 +637,29 @@ def dispatch_task(
 
         return False, request_counter
 
+    global _destination_reservation_snapshot
+    global _reserved_destination_slots
+
+    if snapshot is not _destination_reservation_snapshot:
+        _destination_reservation_snapshot = snapshot
+        _reserved_destination_slots = {}
+
     output_per_batch = recipe_data["output_count"]
+    requested_quantity = output_per_batch * batch_count
 
-    destination = None
+    destination = check_output_destination(
+        outpost_id,
+        item_id,
+        requested_quantity,
+        snapshot,
+        _reserved_destination_slots
+    )
 
-    # Reduce the batch count until the full output fits.
-    while batch_count > 0:
-
-        quantity = output_per_batch * batch_count
-
-        destination = check_output_destination(
-            outpost_id,
-            item_id,
-            quantity,
-            snapshot
+    if destination is not None:
+        batch_count = min(
+            batch_count,
+            int(destination["quantity"] // output_per_batch)
         )
-
-        if destination is not None:
-            break
-
-        batch_count -= 1
 
     if batch_count <= 0 or destination is None:
 
@@ -672,6 +673,7 @@ def dispatch_task(
         return False, request_counter
 
     quantity = output_per_batch * batch_count
+    destination["quantity"] = quantity
 
     task["count"] = batch_count
 
@@ -760,6 +762,13 @@ def dispatch_task(
         request["order_id"] = task["order_id"]
 
     active_requests[machine_id] = request
+
+    if destination["slot_count"] > 0:
+        equipment_id = destination["equipment_id"]
+        _reserved_destination_slots[equipment_id] = (
+            _reserved_destination_slots.get(equipment_id, 0)
+            + destination["slot_count"]
+        )
 
     clear_destination_cooldown(
         item_id,
