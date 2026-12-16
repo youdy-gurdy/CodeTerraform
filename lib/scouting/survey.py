@@ -1,6 +1,6 @@
 # ==========================================
-# SCOUT SURVEY v1.0
-# Sonar scanning and site surveying
+# SCOUT SURVEY v1.1
+# Sonar scanning and target POI verification
 # ==========================================
 
 COMPLETED_SCAN_STATUSES = (
@@ -38,6 +38,10 @@ def scan_and_survey(
     survey_failure = 0
     history_changed = False
 
+    target_status = "scan_incomplete"
+    target_blocked_reason = None
+    target_blocked_message = None
+
     if result.status not in COMPLETED_SCAN_STATUSES:
 
         return {
@@ -45,10 +49,18 @@ def scan_and_survey(
             "survey_results": survey_results,
             "survey_success": survey_success,
             "survey_failure": survey_failure,
+            "target_status": target_status,
+            "target_blocked_reason": target_blocked_reason,
+            "target_blocked_message": target_blocked_message,
             "completed": False
         }
 
+    target_found = False
+
     for site in result.sites:
+
+        if site.x == target_x and site.y == target_y:
+            target_found = True
 
         survey_result = sonar.survey(site)
 
@@ -88,6 +100,8 @@ def scan_and_survey(
             if len(tier_history["blocked"]) != before:
                 history_changed = True
 
+    target_blocked = False
+
     for contact in result.blocked:
 
         coordinates = (contact.x, contact.y)
@@ -108,6 +122,12 @@ def scan_and_survey(
         if len(tier_history["blocked"]) != before:
             history_changed = True
 
+        if coordinates == (target_x, target_y):
+
+            target_blocked = True
+            target_blocked_reason = contact.reason
+            target_blocked_message = contact.message
+
         if contact.reason == "wrong_scanner":
 
             before = len(tier_history["deferred"])
@@ -120,6 +140,15 @@ def scan_and_survey(
             if len(tier_history["deferred"]) != before:
                 history_changed = True
 
+    if target_found:
+        target_status = "identified"
+
+    elif target_blocked:
+        target_status = "blocked"
+
+    else:
+        target_status = "not_returned"
+
     if history_changed:
         save_state()
 
@@ -128,5 +157,8 @@ def scan_and_survey(
         "survey_results": survey_results,
         "survey_success": survey_success,
         "survey_failure": survey_failure,
+        "target_status": target_status,
+        "target_blocked_reason": target_blocked_reason,
+        "target_blocked_message": target_blocked_message,
         "completed": True
     }

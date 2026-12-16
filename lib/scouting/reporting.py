@@ -1,6 +1,6 @@
 # ==========================================
-# SCOUT REPORTING v1.0
-# Exploration progress reporting
+# SCOUT REPORTING v1.1
+# Exploration and target POI reporting
 # ==========================================
 
 
@@ -35,6 +35,7 @@ def report_scan(scan_data):
     if not scan_data["completed"]:
         print("Scan did not complete")
         print("Status:", result.status)
+        print("Target POI status: Scan incomplete")
         return
 
     print("Identified sites:", len(result.sites))
@@ -79,6 +80,31 @@ def report_scan(scan_data):
                 contact.reason,
                 contact.message
             )
+
+    target_status = scan_data["target_status"]
+
+    print("=== TARGET POI SCAN RESULT ===")
+
+    if target_status == "identified":
+
+        print("Target POI was returned in scan sites")
+
+    elif target_status == "blocked":
+
+        print("Target POI was returned as blocked")
+        print(
+            "Reason:",
+            scan_data["target_blocked_reason"]
+        )
+        print(
+            "Message:",
+            scan_data["target_blocked_message"]
+        )
+
+    else:
+
+        print("Target POI not returned by sonar scan")
+        print("Target coordinates were not present in sites or blocked")
 
 
 def report_target_status(
