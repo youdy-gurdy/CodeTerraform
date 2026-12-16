@@ -4,7 +4,6 @@
 # ==========================================
 
 from storage.core.query import get_outposts_snapshot
-from storage.core.inventory import HOME_OUTPOST_ID
 from storage.logistics.transfer import execute_transfer
 from storage.integrations.pioneer import get_pioneer_cargo
 
@@ -287,6 +286,14 @@ def get_inventory_sources(material_source_outpost_ids):
             + str(selected_ids)
         )
 
+    home_outpost_id = snapshot.get("home_outpost_id")
+
+    if (
+        not isinstance(home_outpost_id, str)
+        or not home_outpost_id
+    ):
+        return None, "Home outpost ID unavailable"
+
     sources = []
 
     for equipment in snapshot.get("equipment", []):
@@ -332,7 +339,7 @@ def get_inventory_sources(material_source_outpost_ids):
             "materials": materials,
         })
 
-    if HOME_OUTPOST_ID in selected_ids:
+    if home_outpost_id in selected_ids:
 
         nocturna_stacks = snapshot.get(
             "nocturna_stacks"
@@ -348,20 +355,20 @@ def get_inventory_sources(material_source_outpost_ids):
         if nocturna_materials:
 
             home_x, home_y = get_outpost_position(
-                HOME_OUTPOST_ID
+                home_outpost_id
             )
 
             if home_x is None or home_y is None:
 
                 return None, (
                     "Nocturna home position unavailable: "
-                    + HOME_OUTPOST_ID
+                    + home_outpost_id
                 )
 
             sources.append({
                 "id": "inventory",
                 "type": "inventory",
-                "outpost_id": HOME_OUTPOST_ID,
+                "outpost_id": home_outpost_id,
                 "x": home_x,
                 "y": home_y,
                 "materials": nocturna_materials,
