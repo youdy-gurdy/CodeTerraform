@@ -1,57 +1,51 @@
 # ==========================================
-# PRODUCTION RECIPES v1.0
+# PRODUCTION RECIPES v1.1
 #
 # DESIGN:
-# - Discover one Smelter and one Fabricator across all outposts.
-# - Load unlocked recipes directly from the discovered machines.
+# - Load shared recipes from machines at one configured outpost.
+# - Avoid scanning the entire Outpost Network.
 # ==========================================
 
 
-def _find_recipe_machines():
+def _find_recipe_machines(outpost_id):
 
-    network = get_component("outpost_network")
+    if not isinstance(outpost_id, str) or not outpost_id:
+        raise RuntimeError("Invalid recipe source outpost ID")
 
-    if network is None:
-        raise RuntimeError("Outpost Network unavailable")
+    outpost = get_component(outpost_id)
+
+    if outpost is None:
+        raise RuntimeError(
+            "Recipe source outpost unavailable: " + outpost_id
+        )
 
     found = {
         "smelter": None,
         "fabricator": None,
     }
 
-    for outpost_ref in network.outposts():
+    for machine_type in ("smelter", "fabricator"):
 
-        for machine_type in ("smelter", "fabricator"):
+        for building in outpost.buildings(machine_type):
 
-            if found[machine_type] is not None:
+            machine = get_component(building.id)
+
+            if machine is None:
                 continue
 
-            for building in outpost_ref.buildings(machine_type):
+            found[machine_type] = {
+                "machine": machine,
+                "machine_id": building.id,
+                "outpost_id": outpost_id,
+            }
 
-                machine = get_component(building.id)
-
-                if machine is None:
-                    continue
-
-                found[machine_type] = {
-                    "machine": machine,
-                    "machine_id": building.id,
-                    "outpost_id": outpost_ref.id,
-                }
-
-                break
-
-        if (
-            found["smelter"] is not None
-            and found["fabricator"] is not None
-        ):
             break
 
     for machine_type in ("smelter", "fabricator"):
 
         if found[machine_type] is None:
             raise RuntimeError(
-                machine_type + " not found in any outpost"
+                machine_type + " not found at outpost: " + outpost_id
             )
 
     return found
@@ -91,9 +85,9 @@ def _collect_recipes(machine, machine_type):
     return collected
 
 
-def load_recipes():
+def load_recipes(outpost_id):
 
-    recipe_machines = _find_recipe_machines()
+    recipe_machines = _find_recipe_machines(outpost_id)
 
     smelter_recipes = _collect_recipes(
         recipe_machines["smelter"]["machine"],

@@ -154,7 +154,7 @@ STATUS_CHANNEL = "production.status." + OUTPOST_ID
 MANUAL_CHANNEL = "production.manual." + OUTPOST_ID
 
 
-recipes = load_recipes()
+recipes = load_recipes(OUTPOST_ID)
 
 SMELTER_RECIPES = recipes["smelter_recipes"]
 FABRICATOR_RECIPES = recipes["fabricator_recipes"]

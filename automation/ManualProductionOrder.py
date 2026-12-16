@@ -321,7 +321,7 @@ if (
 
 
 factories = get_factory_list(notebook)
-recipes = load_recipes()
+recipes = load_recipes(factories[0]["outpost_id"])
 
 machine_type, recipe = get_recipe(
     ITEM_ID,
