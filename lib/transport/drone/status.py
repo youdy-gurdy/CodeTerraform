@@ -1,6 +1,6 @@
 # ==========================================
-# DRONE STATUS v1.0
-# Drone state and availability checks
+# DRONE STATUS v1.1
+# Unified drone state checks
 # ==========================================
 
 STALLED_STATUSES = (
@@ -8,6 +8,7 @@ STALLED_STATUSES = (
     "stalled_no_battery",
     "stalled_no_oil",
     "stalled_no_route",
+    "being_rescued",
 )
 
 WAITING_STATUSES = (
@@ -19,31 +20,16 @@ WAITING_STATUSES = (
 
 
 def get_status(drone):
-
     return drone.status()
 
 
 def is_stalled(drone):
-
     return get_status(drone) in STALLED_STATUSES
 
 
-def is_being_rescued(drone):
-
-    return drone.is_being_rescued()
-
-
 def is_waiting(drone):
-
     return get_status(drone) in WAITING_STATUSES
 
 
 def is_available(drone):
-
-    if is_stalled(drone):
-        return False
-
-    if is_being_rescued(drone):
-        return False
-
-    return True
+    return not is_stalled(drone)

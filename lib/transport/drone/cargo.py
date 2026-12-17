@@ -1,18 +1,16 @@
 # ==========================================
-# DRONE CARGO v1.0
-# Cargo inspection and transfer
+# DRONE CARGO v1.1
+# Unified cargo operations
 # ==========================================
 
 DEFAULT_POLL_INTERVAL = 5
 
 
 def contents(drone):
-
     return drone.cargo.contents()
 
 
 def count(drone, item_id):
-
     return contents(drone).get(item_id, 0)
 
 
@@ -41,12 +39,10 @@ def total_count(drone):
 
 
 def capacity(drone):
-
     return drone.cargo.capacity()
 
 
 def space_for(drone, item_id):
-
     return drone.cargo.space_for(item_id)
 
 
@@ -85,6 +81,9 @@ def unload(drone, item_id, amount):
         drone,
         item_id
     )
+
+    if before <= 0:
+        return 0
 
     drone.cargo.unload(
         item_id,

@@ -1,26 +1,13 @@
 # ==========================================
-# DRONE NAVIGATION v1.0
-# Drone movement and arrival verification
+# DRONE NAVIGATION v1.1
+# Unified drone movement
 # ==========================================
 
-from transport.drone.status import is_stalled, is_being_rescued
+from transport.drone.status import is_stalled
 
 
 DEFAULT_POLL_INTERVAL = 5
 DEFAULT_ARRIVAL_DISTANCE = 2
-
-
-def undock(drone):
-
-    if not drone.current_station():
-        return True
-
-    result = drone.undock()
-
-    if result.status != "ok":
-        return False
-
-    return True
 
 
 def wait_for_undock(
@@ -30,16 +17,31 @@ def wait_for_undock(
 
     while drone.current_station() != "":
 
-        if is_being_rescued(drone):
-            sleep(poll_interval)
-            continue
-
         if is_stalled(drone):
             return False
 
         sleep(poll_interval)
 
     return True
+
+
+def undock(
+    drone,
+    poll_interval=DEFAULT_POLL_INTERVAL
+):
+
+    if drone.current_station() == "":
+        return True
+
+    result = drone.undock()
+
+    if result.status != "ok":
+        return False
+
+    return wait_for_undock(
+        drone,
+        poll_interval
+    )
 
 
 def wait_for_station(
@@ -49,10 +51,6 @@ def wait_for_station(
 ):
 
     while drone.current_station() != station_id:
-
-        if is_being_rescued(drone):
-            sleep(poll_interval)
-            continue
 
         if is_stalled(drone):
             return False
@@ -69,10 +67,6 @@ def wait_for_drill(
 ):
 
     while drone.current_drill() != drill_id:
-
-        if is_being_rescued(drone):
-            sleep(poll_interval)
-            continue
 
         if is_stalled(drone):
             return False
@@ -95,16 +89,19 @@ def wait_for_coordinates(
         target_y
     ) > arrival_distance:
 
-        if is_being_rescued(drone):
-            sleep(poll_interval)
-            continue
-
         if is_stalled(drone):
             return False
 
         sleep(poll_interval)
 
     return True
+
+
+def set_throttle(drone, throttle):
+
+    result = drone.set_throttle(throttle)
+
+    return result.status == "ok"
 
 
 def travel_to_station(
@@ -122,9 +119,7 @@ def travel_to_station(
     if action.status != "ok":
         return False
 
-    throttle_result = drone.set_throttle(throttle)
-
-    if throttle_result.status != "ok":
+    if not set_throttle(drone, throttle):
         return False
 
     return wait_for_station(
@@ -144,7 +139,7 @@ def travel_to_drill(
     if drone.current_drill() == drill_id:
         return True
 
-    if not undock(drone):
+    if not undock(drone, poll_interval):
         return False
 
     action = drone.go_to_drill(drill_id)
@@ -152,9 +147,7 @@ def travel_to_drill(
     if action.status != "ok":
         return False
 
-    throttle_result = drone.set_throttle(throttle)
-
-    if throttle_result.status != "ok":
+    if not set_throttle(drone, throttle):
         return False
 
     return wait_for_drill(
@@ -179,7 +172,7 @@ def travel_to_coordinates(
     ) <= arrival_distance:
         return True
 
-    if not undock(drone):
+    if not undock(drone, poll_interval):
         return False
 
     action = drone.go_to(
@@ -190,9 +183,7 @@ def travel_to_coordinates(
     if action.status != "ok":
         return False
 
-    throttle_result = drone.set_throttle(throttle)
-
-    if throttle_result.status != "ok":
+    if not set_throttle(drone, throttle):
         return False
 
     return wait_for_coordinates(

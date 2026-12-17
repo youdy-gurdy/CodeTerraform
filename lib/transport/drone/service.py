@@ -1,10 +1,10 @@
 # ==========================================
-# DRONE SERVICE v1.0
-# Service station docking and charging
+# DRONE SERVICE v1.1
+# Unified docking and charging
 # ==========================================
 
 from transport.drone.navigation import travel_to_station
-from transport.drone.status import is_stalled, is_being_rescued
+from transport.drone.status import is_stalled
 
 
 DEFAULT_POLL_INTERVAL = 5
@@ -12,7 +12,6 @@ DEFAULT_CHARGE_TARGET = 1.0
 
 
 def is_docked(drone, service_station):
-
     return drone.id in service_station.get_docked()
 
 
@@ -38,11 +37,7 @@ def get_charge_status(drone, service_station):
     if capacity_wh <= 0:
         return None
 
-    return {
-        "battery_wh": battery_wh,
-        "capacity_wh": capacity_wh,
-        "percent": battery_wh / capacity_wh,
-    }
+    return battery_wh / capacity_wh
 
 
 def wait_for_charge(
@@ -57,24 +52,17 @@ def wait_for_charge(
         if drone.current_station() != service_station.id:
             return False
 
-        if is_being_rescued(drone):
-            sleep(poll_interval)
-            continue
-
         if is_stalled(drone):
             return False
 
-        charge_info = get_charge_status(
+        charge_percent = get_charge_status(
             drone,
             service_station
         )
 
-        if charge_info is None:
-            sleep(poll_interval)
-            continue
-
-        if charge_info["percent"] >= charge_target:
-            return True
+        if charge_percent is not None:
+            if charge_percent >= charge_target:
+                return True
 
         sleep(poll_interval)
 
@@ -103,11 +91,14 @@ def charge_at_station(
     )
 
 
-def undock(drone):
+def undock(
+    drone,
+    poll_interval=DEFAULT_POLL_INTERVAL
+):
 
-    if not drone.current_station():
-        return True
+    from transport.drone.navigation import undock as navigation_undock
 
-    result = drone.undock()
-
-    return result.status == "ok"
+    return navigation_undock(
+        drone,
+        poll_interval
+    )
