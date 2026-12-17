@@ -1,8 +1,13 @@
 # ==========================================
-# ORE COLLECTOR v1.0
+# ORE COLLECTOR v1.1
 # Multi-drill ore collection with
 # lowest-inventory-first priority
 # Requires 200 units of warehouse capacity
+#
+# DESIGN:
+# - Automatically detect standard or large drone station.
+# - Reuse inventory snapshots during capacity checks.
+# - Use one inventory scan per target-selection cycle.
 # ==========================================
 
 from storage.core.destinations import get_destination
@@ -23,7 +28,10 @@ DRILL_TARGETS = (
     # ("neutronium", "mining_drill_heavy_6"),
 )
 
-DRONE_STATION_TYPE = "drone_station_large"
+DRONE_STATION_TYPES = (
+    "drone_station",
+    "drone_station_large",
+)
 
 MAX_LOAD = 200
 THROTTLE = 1
@@ -48,6 +56,36 @@ def is_drone_stalled(drone):
 def get_material_count(drone, item_id):
 
     return drone.cargo.contents().get(item_id, 0)
+
+
+# ==========================================
+# INVENTORY SNAPSHOT
+# ==========================================
+
+def get_inventory_snapshot():
+
+    try:
+        snapshot = get_outposts_snapshot([OUTPOST_ID])
+
+    except Exception as error:
+        print("INVENTORY SCAN FAILED:", error)
+        return None
+
+    if (
+        not isinstance(snapshot, dict)
+        or not snapshot.get("success", False)
+        or snapshot.get("errors")
+    ):
+        errors = (
+            snapshot.get("errors")
+            if isinstance(snapshot, dict)
+            else "INVALID SNAPSHOT"
+        )
+
+        print("INVENTORY SCAN FAILED:", errors)
+        return None
+
+    return snapshot
 
 
 # ==========================================
@@ -136,13 +174,24 @@ def resolve_components():
 
         drills[item_id] = drill
 
-    station_refs = outpost.buildings(DRONE_STATION_TYPE)
+    station_refs = []
+
+    for station_type in DRONE_STATION_TYPES:
+
+        refs = outpost.buildings(station_type)
+
+        for ref in refs:
+            station_refs.append(ref)
 
     if len(station_refs) != 1:
-        print("INVALID LARGE DRONE STATION COUNT:", len(station_refs))
+
+        print(
+            "INVALID DRONE STATION COUNT:",
+            len(station_refs)
+        )
 
         for ref in station_refs:
-            print("FOUND LARGE DRONE STATION REF:", ref.id)
+            print("FOUND DRONE STATION REF:", ref.id)
 
         return None, None, None
 
@@ -150,18 +199,19 @@ def resolve_components():
 
     if station is None:
         print(
-            "LARGE DRONE STATION COMPONENT NOT FOUND:",
+            "DRONE STATION COMPONENT NOT FOUND:",
             station_refs[0].id
         )
         return None, None, None
 
-    if station.type_id != DRONE_STATION_TYPE:
-        print("INVALID LARGE DRONE STATION TYPE:", station.type_id)
+    if station.type_id not in DRONE_STATION_TYPES:
+        print("INVALID DRONE STATION TYPE:", station.type_id)
         return None, None, None
 
     STATION_ID = station.id
 
     print("DRONE STATION:", STATION_ID)
+    print("DRONE STATION TYPE:", station.type_id)
 
     service_refs = outpost.buildings("drone_service_station")
 
@@ -187,7 +237,10 @@ def resolve_components():
 # WAREHOUSE CAPACITY
 # ==========================================
 
-def has_ore_capacity(item_id):
+def has_ore_capacity(item_id, snapshot):
+
+    if snapshot is None:
+        return False
 
     try:
 
@@ -196,7 +249,8 @@ def has_ore_capacity(item_id):
             item_id,
             MAX_LOAD,
             None,
-            ("warehouse",)
+            ("warehouse",),
+            snapshot=snapshot
         )
 
     except Exception:
@@ -212,11 +266,14 @@ def has_ore_capacity(item_id):
     )
 
 
-def has_any_ore_capacity():
+def has_any_ore_capacity(snapshot):
+
+    if snapshot is None:
+        return False
 
     for item_id, drill_id in DRILL_TARGETS:
 
-        if has_ore_capacity(item_id):
+        if has_ore_capacity(item_id, snapshot):
             print("WAREHOUSE CAPACITY AVAILABLE:", item_id)
             return True
 
@@ -235,14 +292,24 @@ def wait_for_any_ore_capacity(drone):
             print("CAPACITY WAIT STOPPED:", drone.status())
             return False
 
-        if has_any_ore_capacity():
+        snapshot = get_inventory_snapshot()
+
+        if has_any_ore_capacity(snapshot):
             print("WAREHOUSE CAPACITY READY")
             return True
 
         sleep(POLL_INTERVAL)
 
 
-def has_warehouse_capacity(drone, station, item_id):
+def has_warehouse_capacity(
+    drone,
+    station,
+    item_id,
+    snapshot
+):
+
+    if snapshot is None:
+        return False
 
     cargo_count = get_material_count(drone, item_id)
 
@@ -263,7 +330,8 @@ def has_warehouse_capacity(drone, station, item_id):
             item_id,
             required_count,
             None,
-            ("warehouse",)
+            ("warehouse",),
+            snapshot=snapshot
         )
 
     except Exception:
@@ -290,7 +358,14 @@ def wait_for_warehouse_capacity(drone, station, item_id):
             print("CAPACITY WAIT STOPPED:", drone.status())
             return False
 
-        if has_warehouse_capacity(drone, station, item_id):
+        snapshot = get_inventory_snapshot()
+
+        if has_warehouse_capacity(
+            drone,
+            station,
+            item_id,
+            snapshot
+        ):
             print("WAREHOUSE CAPACITY AVAILABLE:", item_id)
             return True
 
@@ -310,12 +385,9 @@ def select_target(drills):
         for item_id, drill_id in DRILL_TARGETS
     ]
 
-    snapshot = get_outposts_snapshot(
-        [OUTPOST_ID]
-    )
+    snapshot = get_inventory_snapshot()
 
-    if not snapshot.get("success", False):
-        print("INVENTORY SCAN FAILED:", snapshot.get("errors"))
+    if snapshot is None:
         return None, None, None
 
     counts = get_outpost_counts(
@@ -334,7 +406,7 @@ def select_target(drills):
 
     for item_id, drill_id in DRILL_TARGETS:
 
-        if not has_ore_capacity(item_id):
+        if not has_ore_capacity(item_id, snapshot):
             print("ORE SKIPPED (CAPACITY BELOW 200):", item_id)
             continue
 
