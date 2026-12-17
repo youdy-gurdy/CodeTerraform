@@ -223,9 +223,15 @@ def process_results(
 
             continue
 
-        # A fresh, completely idle status means the command
-        # was not accepted, or the worker has already returned
-        # to an idle state.
+        # An idle status alone cannot prove that the command
+        # was rejected. The worker may still be loading inputs
+        # before it assigns active_request.
+        #
+        # Only reconcile an idle worker after an explicit
+        # failed or busy result has been received.
+        if request.get("result_status") not in ("failed", "busy"):
+            continue
+
         if is_worker_available(
             data,
             request["machine_type"]
@@ -234,5 +240,5 @@ def process_results(
             release_worker(
                 machine_id,
                 active_requests,
-                request.get("result_status", "not accepted")
+                request["result_status"]
             )
