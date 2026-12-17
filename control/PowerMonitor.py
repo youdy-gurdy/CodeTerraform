@@ -2,28 +2,30 @@
 # POWER MONITOR v1.0
 #
 # DESIGN:
-# - Monitor power generation, consumption, and battery levels by grid.
-# - Record battery history and daily energy balances.
-# - Prioritize configured outposts and sort connected outposts numerically.
-# - Display all grids in an automatically arranged two-column layout.
+# - Monitor power generation, consumption, and storage by grid.
+# - Track daily energy balance and five-day history.
+# - Display battery charge history on a fixed 0-100% scale.
+# - Sort connected outposts by numeric ID.
+# - Arrange grids automatically in two columns.
+# ==========================================
+
+# ==========================================
+# CONFIGURATION
 # ==========================================
 
 pc = get_component("power_control")
 clock = get_component("clock")
 
-# CONFIGURATION
 SAMPLE_INTERVAL = 1.0
 HISTORY_SIZE = 120
 HISTORY_DAYS = 5
 
-# OUTPOST DISPLAY PRIORITY
-
 OUTPOST_ORDER = [
     "outpost_home",
     "outpost_9",
+    "outpost_11",
 ]
 
-# LAYOUT
 COLUMN_COUNT = 2
 COLUMN_WIDTH = 495
 ROW_HEIGHT = 200
@@ -33,6 +35,11 @@ START_Y = 15
 
 DIVIDER_X = 480
 DIVIDER_MARGIN = 12
+
+
+# ==========================================
+# OUTPOST SORTING
+# ==========================================
 
 def outpost_sort_key(outpost_id):
     if outpost_id == "outpost_home":
@@ -45,7 +52,10 @@ def outpost_sort_key(outpost_id):
 
     return (2, outpost_id)
 
+
+# ==========================================
 # INITIALIZATION
+# ==========================================
 
 current_day = clock.get_day()
 prev_hours = clock.elapsed_game_hours()
@@ -56,7 +66,10 @@ prev_power = {}
 battery_history = {}
 last_sample = {}
 
+
+# ==========================================
 # LOAD SAVED DATA
+# ==========================================
 
 grids = pc.grids()
 
@@ -111,8 +124,6 @@ for g in grids:
         panel.set_text(prefix + "today_g", "0")
         panel.set_text(prefix + "today_c", "0")
 
-    # LOAD BATTERY HISTORY
-
     raw = panel.get_text(
         prefix + "battery_history_pct"
     ) or ""
@@ -131,7 +142,6 @@ for g in grids:
         "consumed": g.consumed
     }
 
-    # REMOVE EXPIRED HISTORY
     for old_day in range(1, current_day - HISTORY_DAYS):
 
         panel.forget(
@@ -142,7 +152,10 @@ for g in grids:
             prefix + "d" + str(old_day) + "_c"
         )
 
+
+# ==========================================
 # MAIN LOOP
+# ==========================================
 
 while True:
 
@@ -150,7 +163,9 @@ while True:
     now_hours = clock.elapsed_game_hours()
     grids = pc.grids()
 
+    # ======================================
     # DAY ROLLOVER
+    # ======================================
 
     if now_day != current_day:
 
@@ -190,7 +205,6 @@ while True:
 
             last_sample[key] = now_hours
 
-            # REMOVE EXPIRED HISTORY
             for old_day in range(1, now_day - HISTORY_DAYS):
 
                 panel.forget(
@@ -207,7 +221,9 @@ while True:
 
     else:
 
-        # ACCUMULATE ENERGY
+        # ==================================
+        # ENERGY ACCUMULATION
+        # ==================================
 
         dt = now_hours - prev_hours
 
@@ -248,7 +264,9 @@ while True:
 
         prev_hours = now_hours
 
-    # RECORD BATTERY HISTORY
+    # ======================================
+    # BATTERY HISTORY
+    # ======================================
 
     for g in grids:
 
@@ -291,7 +309,9 @@ while True:
                 str(now_hours)
             )
 
+    # ======================================
     # SAVE DAILY TOTALS
+    # ======================================
 
     if now_hours - last_save_hour >= 1.0:
 
@@ -317,12 +337,13 @@ while True:
 
         last_save_hour = now_hours
 
-    # ORDER GRIDS
+    # ======================================
+    # GRID ORDERING
+    # ======================================
 
     ordered_grids = []
     added_ids = set()
 
-    # ADD GRIDS MATCHING CONFIGURED OUTPOSTS
     for outpost_id in OUTPOST_ORDER:
 
         for g in grids:
@@ -335,7 +356,6 @@ while True:
                 ordered_grids.append(g)
                 added_ids.add(g.anchor_id)
 
-    # ADD REMAINING GRIDS
     for g in grids:
 
         if g.anchor_id not in added_ids:
@@ -343,7 +363,9 @@ while True:
             ordered_grids.append(g)
             added_ids.add(g.anchor_id)
 
-    # CALCULATE LAYOUT
+    # ======================================
+    # LAYOUT
+    # ======================================
 
     outpost_count = len(ordered_grids)
 
@@ -352,11 +374,11 @@ while True:
         // COLUMN_COUNT
     )
 
-    # DRAW PANEL
+    # ======================================
+    # PANEL DRAWING
+    # ======================================
 
     panel.clear()
-
-    # DRAW GRID DIVIDERS
 
     panel.draw_line(
         DIVIDER_X, START_Y,
@@ -374,7 +396,9 @@ while True:
             "border", 1
         )
 
-    # DRAW GRID STATUS
+    # ======================================
+    # GRID STATUS
+    # ======================================
 
     for i, g in enumerate(ordered_grids):
 
@@ -383,10 +407,15 @@ while True:
 
         outpost_names = []
 
-        for outpost_id in sorted(g.outpost_ids, key=outpost_sort_key):
+        for outpost_id in sorted(
+            g.outpost_ids,
+            key=outpost_sort_key
+        ):
 
             outpost = get_component(outpost_id)
-            outpost_names.append(outpost.name())
+
+            if outpost is not None:
+                outpost_names.append(outpost.name())
 
         if outpost_names:
             outpost_name = " / ".join(outpost_names)
@@ -406,7 +435,9 @@ while True:
 
         rate = max(0, min(1, rate))
 
+        # ==================================
         # OUTPOST NAME
+        # ==================================
 
         panel.label(
             x, y,
@@ -414,7 +445,9 @@ while True:
             "caption"
         )
 
+        # ==================================
         # BATTERY STATUS
+        # ==================================
 
         panel.draw_text(
             x, y + 20,
@@ -429,7 +462,9 @@ while True:
             "good-high"
         )
 
+        # ==================================
         # POWER STATUS
+        # ==================================
 
         panel.draw_text(
             x, y + 48,
@@ -449,11 +484,13 @@ while True:
             10
         )
 
+        # ==================================
         # BATTERY HISTORY GRAPH
+        # ==================================
 
         panel.draw_text(
             x, y + 68,
-            "Battery Level (Last 5 Days, %)",
+            "Battery Charge History (Last 5 Days, %)",
             8
         )
 
@@ -543,7 +580,9 @@ while True:
                 "accent"
             )
 
+        # ==================================
         # FIVE-DAY ENERGY BALANCE
+        # ==================================
 
         panel.draw_text(
             x, y + 135,
@@ -561,7 +600,7 @@ while True:
 
             panel.draw_text(
                 cell_x, y + 153,
-                str(days_ago) + (" Days Ago" if days_ago != 1 else " Day Ago"),
+                str(days_ago) + " Days Ago",
                 8
             )
 
