@@ -10,11 +10,13 @@
 # - Recharge at the drone service station.
 # - Skip sites during cooldown and revisit them later.
 # - Reuse shared drone transport helpers.
+# - Request Depot permission before unloading.
 # ==========================================
 
 from transport.drone import cargo
 from transport.drone import navigation
 from transport.drone import service
+from transport.drone import client
 
 
 THROTTLE = 1.0
@@ -239,15 +241,19 @@ def unload_item(drone, item_id):
             remaining
         )
 
-        if cargo.count(drone, item_id) <= 0:
+        after = cargo.count(drone, item_id)
+
+        if after <= 0:
             return True
 
-        if moved <= 0:
-            drone.set_status(
-                "Waiting for depot inventory capacity: " + item_id
+        if moved <= 0 or after >= remaining:
+            print(
+                "BIO UNLOAD MADE NO PROGRESS:",
+                item_id,
+                "REMAINING:",
+                after
             )
-
-        sleep(POLL_INTERVAL)
+            return False
 
 
 def deliver_cargo(drone, station_id):
@@ -260,16 +266,34 @@ def deliver_cargo(drone, station_id):
     if not go_to_station(drone, station_id):
         return False
 
-    for item_id in species:
+    def unload_all_species():
 
-        count = cargo.count(drone, item_id)
+        for item_id in species:
 
+            count = cargo.count(drone, item_id)
+
+            drone.set_status(
+                "Delivering " + item_id + ": " + str(count) + " t"
+            )
+
+            if not unload_item(drone, item_id):
+                return False
+
+        return True
+
+    drone.set_status("Waiting for Depot unload permission")
+
+    if not client.unload_with_permission(
+        drone,
+        station_id,
+        unload_all_species,
+        POLL_INTERVAL
+    ):
         drone.set_status(
-            "Delivering " + item_id + ": " + str(count) + " t"
+            "Biomass cargo delivery failed",
+            "error"
         )
-
-        if not unload_item(drone, item_id):
-            return False
+        return False
 
     drone.set_status("Cargo delivery complete")
     return True

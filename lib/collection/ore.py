@@ -9,6 +9,7 @@
 # - Recharge at the drone service station.
 # - Deliver to the outpost drone station.
 # - Reuse inventory snapshots during capacity checks.
+# - Request Depot permission before unloading.
 # ==========================================
 
 from storage.core.destinations import get_destination
@@ -20,6 +21,7 @@ from storage.core.query import (
 from transport.drone import cargo
 from transport.drone import navigation
 from transport.drone import service
+from transport.drone import client
 from transport.drone.status import is_stalled
 
 
@@ -467,11 +469,32 @@ def load_material(drone, drill, item_id):
 
 def unload_material(drone, item_id):
 
-    return cargo.unload_until_empty(
-        drone,
-        item_id,
-        POLL_INTERVAL
-    )
+    while True:
+
+        remaining = cargo.count(drone, item_id)
+
+        if remaining <= 0:
+            return True
+
+        moved = cargo.unload(
+            drone,
+            item_id,
+            remaining
+        )
+
+        after = cargo.count(drone, item_id)
+
+        if after <= 0:
+            return True
+
+        if moved <= 0 or after >= remaining:
+            print(
+                "ORE UNLOAD MADE NO PROGRESS:",
+                item_id,
+                "REMAINING:",
+                after
+            )
+            return False
 
 
 def deliver_at_station(
@@ -506,9 +529,15 @@ def deliver_at_station(
         print("DRONE STATION TRAVEL FAILED:", drone.status())
         return False
 
-    drone.set_status("Unloading " + item_id)
+    drone.set_status("Waiting for Depot unload permission")
 
-    if not unload_material(drone, item_id):
+    if not client.unload_with_permission(
+        drone,
+        station.id,
+        lambda: unload_material(drone, item_id),
+        POLL_INTERVAL
+    ):
+        print("DELIVERY FAILED:", item_id)
         return False
 
     print("DELIVERY COMPLETED:", item_id)
