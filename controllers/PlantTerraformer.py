@@ -1,14 +1,14 @@
 # ==========================================
 # PLANT TERRAFORMER
-# AUTOMATIC MATERIAL SUPPLY v1.2
+# AUTOMATIC MATERIAL SUPPLY v1.3
 #
 # DESIGN:
 # - Supply Terraformer from Warehouses in the same Outpost.
 # - Use Storage Manager for all item transfers.
 # - Supply materials according to current batch requirements.
 # - Support fertilizer tiers without hardcoded item IDs.
+# - Automatically connect a local Water Tank.
 # - Keep Terraformer enabled while materials are available.
-# - Water is supplied separately through the FluidPort.
 # ==========================================
 
 from storage.core.query import get_outposts_snapshot
@@ -24,6 +24,50 @@ def set_terraformer_status(message, level="info"):
         self.set_status(message, level)
     except Exception:
         pass
+
+
+def ensure_water_connection():
+
+    try:
+        outpost = self.outpost
+        water_tank_ids = []
+
+        for ref in outpost.buildings("liquid_tank"):
+
+            tank = get_component(ref.id)
+
+            if tank is None:
+                continue
+
+            if tank.fluid() == "water":
+                water_tank_ids.append(ref.id)
+
+        connected_id = self.water_in.connected_id()
+
+        if connected_id in water_tank_ids:
+            return True, "Water source already connected"
+
+        if not water_tank_ids:
+            return False, "No water tank found in outpost"
+
+        target_id = water_tank_ids[0]
+
+        result = self.water_in.connect(target_id)
+
+        if getattr(result, "status", None) != "ok":
+
+            return False, "Water connection failed: " + str(
+                getattr(result, "message", result)
+            )
+
+        if self.water_in.connected_id() != target_id:
+            return False, "Water connection verification failed"
+
+        return True, "Water connected: " + target_id
+
+    except Exception as error:
+
+        return False, "Water connection error: " + str(error)
 
 
 def get_stack_value(stack, key, default=None):
@@ -527,6 +571,15 @@ def run():
 
         try:
 
+            water_connected, water_message = ensure_water_connection()
+
+            if not water_connected:
+
+                print(
+                    "TERRAFORMER WATER CONNECTION:",
+                    water_message
+                )
+
             status = report_machine_status()
 
             if status == "complete":
@@ -594,6 +647,13 @@ def run():
 
                 set_terraformer_status(
                     "Terraformer is disabled",
+                    "warn"
+                )
+
+            elif not water_connected:
+
+                set_terraformer_status(
+                    water_message,
                     "warn"
                 )
 
