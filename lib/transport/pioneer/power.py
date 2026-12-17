@@ -1,5 +1,5 @@
 # ==========================================
-# VEHICLE POWER v1.0
+# PIONEER POWER v1.0
 # Battery management and charger discovery
 # ==========================================
 

@@ -8,8 +8,8 @@
 from pump_ops.monitoring import monitor_water_pumps
 from pump_ops.collection import collect_salt
 
-from vehicle.navigation import travel_to
-from vehicle.operations import return_and_service
+from transport.pioneer.navigation import travel_to
+from transport.pioneer.operations import return_and_service
 
 
 POLL_INTERVAL = 60

@@ -3,7 +3,7 @@
 # Pioneer movement and stopping
 # ==========================================
 
-from vehicle.navigation import (
+from transport.pioneer.navigation import (
     travel_to,
     return_to_base as vehicle_return_to_base,
 )

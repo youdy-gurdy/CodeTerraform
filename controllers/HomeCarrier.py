@@ -14,7 +14,7 @@ from storage.logistics.transfer import execute_transfer
 from storage.core.query import get_outposts_snapshot
 from storage.core.destinations import get_destinations
 from storage.core.equipment import get_home_outpost_reference
-from vehicle.navigation import travel_to, return_to_base
+from transport.pioneer.navigation import travel_to, return_to_base
 
 
 # ==========================================

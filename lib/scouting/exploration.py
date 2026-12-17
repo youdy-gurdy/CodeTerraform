@@ -3,7 +3,7 @@
 # Multi-POI exploration with seismic survey support
 # ==========================================
 
-from vehicle.navigation import travel_to, return_to_base
+from transport.pioneer.navigation import travel_to, return_to_base
 
 from .state import (
     load_sonar_results,

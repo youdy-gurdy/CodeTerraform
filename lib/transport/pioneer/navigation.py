@@ -1,6 +1,6 @@
 # ==========================================
-# VEHICLE NAVIGATION v1.1
-# Vehicle navigation and base return
+# PIONEER NAVIGATION v1.1
+# Pioneer navigation and base return
 # ==========================================
 
 THROTTLE = 0.5

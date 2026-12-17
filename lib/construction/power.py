@@ -3,7 +3,7 @@
 # Battery-aware route planning and recovery
 # ==========================================
 
-from vehicle.power import swap_batteries
+from transport.pioneer.power import swap_batteries
 
 from .navigation import (
     travel_to_location,

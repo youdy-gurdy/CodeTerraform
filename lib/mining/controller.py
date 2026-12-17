@@ -3,9 +3,9 @@
 # Continuous mining with industrial and heavy drills
 # ==========================================
 
-from vehicle.navigation import travel_to, return_to_base
-from vehicle.delivery import unload_cargo
-from vehicle.power import swap_batteries
+from transport.pioneer.navigation import travel_to, return_to_base
+from transport.pioneer.delivery import unload_cargo
+from transport.pioneer.power import swap_batteries
 
 from .operations import mine_resources, get_drill_power_w
 from .site_selection import find_nearest_mining_site
