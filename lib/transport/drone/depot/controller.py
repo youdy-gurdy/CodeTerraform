@@ -1,7 +1,6 @@
-
 # ==========================================
 # DRONE DEPOT
-# CONTROLLER v1.1
+# CONTROLLER v1.2
 #
 # DESIGN:
 # - Receive drone supply and unload requests.
@@ -10,6 +9,7 @@
 # - Grant unload permission only while idle.
 # - Release unload lock after completion or departure.
 # - Automatically deliver Depot output to Warehouses.
+# - Pause automatic delivery while a Drone is docked.
 # - Preserve automatic delivery failure handling.
 # - Keep Signal Bus processing non-blocking.
 # ==========================================
@@ -974,6 +974,26 @@ class DroneDepotController:
         if self.state != "idle":
             return
 
+        # Pause automatic delivery while any Drone is docked.
+        # This prevents supplied materials from being returned
+        # to Warehouses before the Drone can load its cargo.
+        try:
+
+            docked = self.station.get_docked()
+
+        except Exception as error:
+
+            print(
+                "DEPOT DOCK STATUS ERROR:",
+                str(error)
+            )
+
+            # Fail closed when docking state is unknown.
+            return
+
+        if docked:
+            return
+
         try:
 
             stacks = self.station.output.stacks()
@@ -1185,7 +1205,7 @@ class DroneDepotController:
     def run(self):
 
         print(
-            "=== DRONE DEPOT CONTROLLER v1.1 ==="
+            "=== DRONE DEPOT CONTROLLER v1.2 ==="
         )
 
         print("DEPOT:", self.depot_id)
@@ -1195,6 +1215,7 @@ class DroneDepotController:
         print("SUPPLY REQUESTS: ENABLED")
         print("UNLOAD PERMISSION: ENABLED")
         print("AUTOMATIC STORAGE DELIVERY: ENABLED")
+        print("AUTO DELIVERY PAUSE WHILE DOCKED: ENABLED")
         print("POLL INTERVAL:", self.poll_interval)
 
         self.set_status(
@@ -1218,7 +1239,7 @@ class DroneDepotController:
                 )
 
                 self.set_status(
-                    "Depot controller cycle error",
+                    "Drone Depot cycle error",
                     "error"
                 )
 
