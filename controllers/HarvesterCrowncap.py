@@ -1,7 +1,11 @@
 
-# HARVESTER PLANTER CROWNCAP v1.0
-# Continuously monitor target sectors, fertilize immature crops,
-# harvest mature crops and replant.
+# HARVESTER PLANTER v2.0
+# Continuously monitor target sectors, harvest mature crops and replant.
+#
+# Immediately after planting, apply fertilizer repeatedly until its
+# remaining duration covers the estimated time until maturity.
+# Existing immature crops are topped up when their fertilizer duration
+# is insufficient.
 
 # ============================================================
 # CONFIGURATION
@@ -12,7 +16,12 @@ MODE = "both"  # "plant", "harvest", "both"
 SEED_ID = "seed_crowncap"
 
 FERTILIZER_ID = "fertilizer"
-FERTILIZER_DOSES = 6
+
+# Crowncap maturity duration in game hours.
+GROWTH_DURATION_HOURS = 48.0
+
+# Small tolerance to avoid unnecessary fertilizer applications.
+FERTILIZER_TIME_TOLERANCE = 0.05
 
 TARGET_SECTORS = [
     "A11",
@@ -25,16 +34,16 @@ TARGET_SECTORS = [
     "A14",
     "A15",
     "B15",
-    "C11",
-    "D11",
-    "D12",
-    "C12",
-    "C13",
-    "D13",
-    "D14",
-    "C14",
     "C15",
     "D15",
+    "D14",
+    "C14",
+    "C13",
+    "D13",
+    "D12",
+    "C12",
+    "C11",
+    "D11",
 ]
 
 COOL_AT_HEAT = 85
@@ -44,19 +53,6 @@ MAX_RETRIES = 20
 MAX_HARVEST_PASSES = 10
 
 POLL_INTERVAL = 1
-
-
-# ============================================================
-# RUNTIME STATE
-# ============================================================
-
-# Fertilizer doses already applied during this script execution.
-# The count is kept per sector so interrupted applications can resume.
-FERTILIZER_DOSES_DONE = {}
-
-# Sectors where fertilizer was unavailable.
-# Avoid repeatedly attempting the same failed operation.
-FERTILIZER_BLOCKED_SECTORS = []
 
 
 # ============================================================
@@ -165,6 +161,55 @@ def is_mature_cell(cell):
 
 def has_immature_plant(cell):
     return bool(cell.plant) and not is_mature_cell(cell)
+
+
+# ============================================================
+# GROWTH / FERTILIZER CALCULATION
+# ============================================================
+
+def get_growth_remaining(cell):
+    growth = float(cell.growth)
+
+    if growth < 0:
+        growth = 0.0
+
+    if growth > 1:
+        growth = 1.0
+
+    remaining = (
+        (1.0 - growth) * GROWTH_DURATION_HOURS
+    )
+
+    return max(0.0, remaining)
+
+
+def get_fertilizer_remaining(cell):
+    remaining = float(cell.fertilizer_remaining)
+
+    return max(0.0, remaining)
+
+
+def is_fertilizer_sufficient(cell):
+    growth_remaining = get_growth_remaining(cell)
+    fertilizer_remaining = get_fertilizer_remaining(cell)
+
+    return (
+        fertilizer_remaining + FERTILIZER_TIME_TOLERANCE
+        >= growth_remaining
+    )
+
+
+def log_fertilizer_status(sector, cell):
+    growth_remaining = get_growth_remaining(cell)
+    fertilizer_remaining = get_fertilizer_remaining(cell)
+
+    log(
+        "Fertilizer check " + sector +
+        ": growth_remaining=" +
+        str(round(growth_remaining, 2)) +
+        "h, fertilizer_remaining=" +
+        str(round(fertilizer_remaining, 2)) + "h"
+    )
 
 
 # ============================================================
@@ -328,14 +373,6 @@ def load_seed():
 # ============================================================
 
 def fertilize_at(sector):
-    if sector in FERTILIZER_BLOCKED_SECTORS:
-        return "no_dose"
-
-    doses_done = FERTILIZER_DOSES_DONE.get(sector, 0)
-
-    if doses_done >= FERTILIZER_DOSES:
-        return "fertilized"
-
     success, cell = inspect_cell(sector)
 
     if not success:
@@ -343,6 +380,12 @@ def fertilize_at(sector):
 
     if not has_immature_plant(cell):
         return "not_ready"
+
+    # Check whether the current fertilizer duration is sufficient.
+    log_fertilizer_status(sector, cell)
+
+    if is_fertilizer_sufficient(cell):
+        return "covered"
 
     if not move_to(sector):
         log("ERROR: Could not reach fertilizing sector " + sector)
@@ -357,7 +400,38 @@ def fertilize_at(sector):
     if not has_immature_plant(cell):
         return "not_ready"
 
-    while doses_done < FERTILIZER_DOSES:
+    retries = 0
+    doses_applied = 0
+
+    while True:
+        # Recalculate using the latest Cell snapshot.
+        growth_remaining = get_growth_remaining(cell)
+        fertilizer_remaining = get_fertilizer_remaining(cell)
+
+        if (
+            fertilizer_remaining + FERTILIZER_TIME_TOLERANCE
+            >= growth_remaining
+        ):
+            log(
+                "Fertilizing complete at " + sector +
+                ": doses=" + str(doses_applied) +
+                ", fertilizer_remaining=" +
+                str(round(fertilizer_remaining, 2)) +
+                "h, growth_remaining=" +
+                str(round(growth_remaining, 2)) + "h"
+            )
+            if doses_applied > 0:
+                return "fertilized"
+            return "covered"
+
+        log(
+            "Fertilizer needed at " + sector +
+            ": short by " +
+            str(round(
+                growth_remaining - fertilizer_remaining, 2
+            )) + "h"
+        )
+
         prepare_action()
 
         result = self.fertilize(FERTILIZER_ID)
@@ -369,14 +443,25 @@ def fertilize_at(sector):
         status = result.status
 
         if status == "ok":
-            doses_done += 1
-            FERTILIZER_DOSES_DONE[sector] = doses_done
-
+            doses_applied += 1
             log(
-                "Fertilized " + sector +
-                " (" + str(doses_done) +
-                "/" + str(FERTILIZER_DOSES) + ")"
+                "Fertilizer applied at " + sector +
+                " (" + str(doses_applied) + " doses this visit)"
             )
+
+            # Refresh the snapshot after every dose.
+            success, cell = inspect_cell(sector)
+
+            if not success:
+                return "failed"
+
+            if not has_immature_plant(cell):
+                return "not_ready"
+
+            log_fertilizer_status(sector, cell)
+
+            # A successful application should extend the duration.
+            retries = 0
             continue
 
         if status == "already_mature":
@@ -384,16 +469,31 @@ def fertilize_at(sector):
             return "not_ready"
 
         if status == "no_dose":
-            log("FERTILIZER OUT OF STOCK at " + sector)
-            FERTILIZER_BLOCKED_SECTORS.append(sector)
+            log(
+                "FERTILIZER OUT OF STOCK at " + sector +
+                "; applied " + str(doses_applied) +
+                " dose(s). Will retry on a later visit."
+            )
             return "no_dose"
 
         if status == "overheated":
             cool_down()
+            retries += 1
+
+            if retries >= MAX_RETRIES:
+                log("ERROR: Fertilizing retry limit reached at " + sector)
+                return "failed"
+
             continue
 
         if status == "moving" or status == "busy":
             sleep(1)
+            retries += 1
+
+            if retries >= MAX_RETRIES:
+                log("ERROR: Fertilizing retry limit reached at " + sector)
+                return "failed"
+
             continue
 
         log(
@@ -401,13 +501,6 @@ def fertilize_at(sector):
             sector + ": " + str(status)
         )
         return "failed"
-
-    log(
-        "Fertilizing completed at " + sector +
-        ": " + str(FERTILIZER_DOSES) + " doses"
-    )
-
-    return "fertilized"
 
 
 # ============================================================
@@ -449,13 +542,23 @@ def plant_at(sector):
     status = result.status
 
     if status == "ok":
-        # A new plant needs its own fertilizer doses.
-        FERTILIZER_DOSES_DONE.pop(sector, None)
-
-        if sector in FERTILIZER_BLOCKED_SECTORS:
-            FERTILIZER_BLOCKED_SECTORS.remove(sector)
-
         log("Planted " + SEED_ID + " at " + sector)
+
+        # Apply the full required fertilizer coverage immediately,
+        # before moving to the next sector.
+        fertilizer_result = fertilize_at(sector)
+
+        if fertilizer_result == "no_dose":
+            log(
+                "WARNING: Initial fertilizing incomplete at " +
+                sector + "; will retry on a later visit."
+            )
+        elif fertilizer_result == "failed":
+            log(
+                "WARNING: Initial fertilizing failed at " +
+                sector + "; will retry on a later visit."
+            )
+
         return "planted"
 
     if status == "not_empty":
@@ -567,16 +670,11 @@ def process_sector(sector):
 
         # Replant only after the harvested cell becomes empty.
         if MODE in ["plant", "both"] and is_empty_cell(cell):
-            FERTILIZER_DOSES_DONE.pop(sector, None)
-
-            if sector in FERTILIZER_BLOCKED_SECTORS:
-                FERTILIZER_BLOCKED_SECTORS.remove(sector)
-
             return plant_at(sector)
 
         return result
 
-    # Fertilize existing immature plants.
+    # Fertilize existing immature plants only when necessary.
     if MODE in ["plant", "both"] and has_immature_plant(cell):
         return fertilize_at(sector)
 
@@ -600,7 +698,10 @@ def main():
 
     log("Started. Mode=" + MODE + ", Seed=" + SEED_ID)
     log("Fertilizer: " + FERTILIZER_ID)
-    log("Fertilizer doses per plant: " + str(FERTILIZER_DOSES))
+    log(
+        "Growth duration: " +
+        str(GROWTH_DURATION_HOURS) + " hours"
+    )
     log("Monitoring sectors: " + str(TARGET_SECTORS))
 
     while True:
