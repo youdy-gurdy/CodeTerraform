@@ -1,8 +1,11 @@
-
 # ==========================================
-# WATER PUMP COLLECTION CONFIGURATION
+# SALT COLLECTOR
 # ==========================================
 
-from pump_ops.controller import run
+from collection.salt import run
 
-run(self, "outpost_4")
+
+OUTPOST_ID = "outpost_home"
+
+
+run(self, OUTPOST_ID)
