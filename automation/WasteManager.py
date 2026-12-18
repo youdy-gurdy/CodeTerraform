@@ -1,21 +1,32 @@
 # ==========================================
-# WASTE MANAGER v1.1
+# WASTE MANAGER v1.2
 #
 # DESIGN:
-# - Monitor assigned outpost inventory and dispose excess items.
-# - Delegate Waste Disposal hardware operations to its Controller.
-# - Transfer through Storage Manager and verify processing completion.
+# - Manage multiple outposts and their assigned items.
+# - Detect one Waste Disposal Unit per outpost.
+# - Dispose excess items through Storage Manager.
 # - Recover interrupted disposal from the local input buffer.
+# - Continue managing other outposts if one outpost fails.
 # ==========================================
 
 from storage.core.query import get_outposts_snapshot
 
 
-OUTPOST_ID = "outpost_4"
+# ==========================================
+# CONFIGURATION
+# ==========================================
 
-MONITORED_ITEMS = (
-    "salt",
-)
+MANAGED_ITEMS = {
+    "outpost_home": [
+        "salt",
+    ],
+    "outpost_10": [
+        "tar",
+    ],
+    "outpost_17": [
+        "tar",
+    ],
+}
 
 STOP_THRESHOLD = 0.90
 
@@ -32,6 +43,10 @@ TRANSFER_COMMAND_TIMEOUT = 90
 DISABLE_RETRY_ATTEMPTS = 3
 DISABLE_RETRY_INTERVAL = 2
 
+
+# ==========================================
+# COMMUNICATION
+# ==========================================
 
 COMMAND_CHANNEL_PREFIX = "waste.command."
 RESULT_CHANNEL_PREFIX = "waste.result."
@@ -54,7 +69,7 @@ def get_value(obj, key, default=None):
     return getattr(obj, key, default)
 
 
-def next_request_id():
+def next_request_id(waste_unit_id):
 
     global request_sequence
 
@@ -62,7 +77,7 @@ def next_request_id():
 
     return (
         "waste-"
-        + OUTPOST_ID
+        + waste_unit_id
         + "-"
         + str(request_sequence)
     )
@@ -90,7 +105,9 @@ def send_command(
     **kwargs
 ):
 
-    request_id = next_request_id()
+    request_id = next_request_id(
+        waste_unit_id
+    )
 
     payload = {
         "request_id": request_id,
@@ -203,6 +220,10 @@ def request_command(
     return result
 
 
+# ==========================================
+# WASTE DISPOSAL UNIT
+# ==========================================
+
 def is_waste_disposal_unit(equipment):
 
     return (
@@ -246,11 +267,17 @@ def detect_waste_disposal_unit(outpost_id):
     if len(matches) > 1:
         raise RuntimeError(
             "MULTIPLE_WASTE_DISPOSAL_UNITS: "
+            + str(outpost_id)
+            + " COUNT: "
             + str(len(matches))
         )
 
     return matches[0]
 
+
+# ==========================================
+# INVENTORY
+# ==========================================
 
 def get_outpost_inventory(outpost_id):
 
@@ -325,12 +352,6 @@ def get_item_storage(item_id, equipment):
         if not found_item:
             continue
 
-        if (
-            total_capacity <= 0
-            and entry.get("type") == "storage_bin"
-        ):
-            total_capacity = entry.get("capacity", 0)
-
         if total_capacity <= 0:
             continue
 
@@ -357,6 +378,10 @@ def get_item_storage(item_id, equipment):
 
     return matches[0]
 
+
+# ==========================================
+# INPUT BUFFER
+# ==========================================
 
 def get_input_buffer_count(waste_unit):
 
@@ -398,6 +423,10 @@ def inspect_input_buffer(waste_unit):
 
     return total, next(iter(item_ids))
 
+
+# ==========================================
+# PROCESSING
+# ==========================================
 
 def wait_until_empty(waste_unit):
 
@@ -546,7 +575,14 @@ def stop_waste_unit_if_safe(waste_unit):
     return stop_waste_unit(waste_unit)
 
 
-def recover_waste_unit(waste_unit):
+# ==========================================
+# RECOVERY
+# ==========================================
+
+def recover_waste_unit(
+    waste_unit,
+    managed_items
+):
 
     buffer_count, buffer_item_id = inspect_input_buffer(
         waste_unit
@@ -576,9 +612,9 @@ def recover_waste_unit(waste_unit):
 
         return
 
-    if buffer_item_id not in MONITORED_ITEMS:
+    if buffer_item_id not in managed_items:
         raise RuntimeError(
-            "WASTE_RECOVERY_UNMONITORED_ITEM: "
+            "WASTE_RECOVERY_UNMANAGED_ITEM: "
             + str(buffer_item_id)
         )
 
@@ -613,6 +649,10 @@ def recover_waste_unit(waste_unit):
 
         stop_waste_unit_if_safe(waste_unit)
 
+
+# ==========================================
+# TRANSFER
+# ==========================================
 
 def transfer_excess(
     source_id,
@@ -685,6 +725,10 @@ def transfer_excess(
 
         wait_until_empty(waste_unit)
 
+
+# ==========================================
+# ITEM PROCESSING
+# ==========================================
 
 def process_item(
     item_id,
@@ -796,24 +840,42 @@ def process_item(
         stop_waste_unit_if_safe(waste_unit)
 
 
-def run_once():
+# ==========================================
+# OUTPOST PROCESSING
+# ==========================================
+
+def run_outpost(
+    outpost_id,
+    managed_items
+):
 
     print(
-        "WASTE MANAGER CYCLE:",
-        OUTPOST_ID
+        "WASTE OUTPOST START:",
+        outpost_id,
+        "ITEMS:",
+        managed_items
     )
 
     waste_unit = detect_waste_disposal_unit(
-        OUTPOST_ID
+        outpost_id
     )
 
-    recover_waste_unit(waste_unit)
+    recover_waste_unit(
+        waste_unit,
+        managed_items
+    )
 
     equipment = get_outpost_inventory(
-        OUTPOST_ID
+        outpost_id
     )
 
-    for item_id in MONITORED_ITEMS:
+    for item_id in managed_items:
+
+        print(
+            "WASTE ITEM CHECK:",
+            outpost_id,
+            item_id
+        )
 
         process_item(
             item_id,
@@ -821,26 +883,92 @@ def run_once():
             waste_unit
         )
 
-
-def main():
-
     print(
-        "WASTE MANAGER STARTED:",
-        OUTPOST_ID
+        "WASTE OUTPOST COMPLETED:",
+        outpost_id
     )
 
-    while True:
+
+# ==========================================
+# MAIN
+# ==========================================
+
+def validate_configuration():
+
+    if not isinstance(MANAGED_ITEMS, dict):
+        raise RuntimeError(
+            "INVALID_MANAGED_ITEMS_CONFIGURATION"
+        )
+
+    if not MANAGED_ITEMS:
+        raise RuntimeError(
+            "NO_MANAGED_OUTPOSTS_CONFIGURED"
+        )
+
+    for outpost_id, items in MANAGED_ITEMS.items():
+
+        if not isinstance(outpost_id, str) or not outpost_id:
+            raise RuntimeError(
+                "INVALID_OUTPOST_ID"
+            )
+
+        if not isinstance(items, (list, tuple)):
+            raise RuntimeError(
+                "INVALID_MANAGED_ITEM_LIST: "
+                + outpost_id
+            )
+
+        if not items:
+            raise RuntimeError(
+                "EMPTY_MANAGED_ITEM_LIST: "
+                + outpost_id
+            )
+
+        for item_id in items:
+
+            if not isinstance(item_id, str) or not item_id:
+                raise RuntimeError(
+                    "INVALID_ITEM_ID: "
+                    + outpost_id
+                )
+
+
+def run_once():
+
+    print("WASTE MANAGER CYCLE START")
+
+    for outpost_id, managed_items in MANAGED_ITEMS.items():
 
         try:
 
-            run_once()
+            run_outpost(
+                outpost_id,
+                managed_items
+            )
 
         except Exception as error:
 
             print(
-                "WASTE MANAGER ERROR:",
+                "WASTE OUTPOST ERROR:",
+                outpost_id,
                 str(error)
             )
+
+    print("WASTE MANAGER CYCLE COMPLETED")
+
+
+def main():
+
+    validate_configuration()
+
+    print(
+        "WASTE MANAGER STARTED:",
+        MANAGED_ITEMS
+    )
+
+    while True:
+
+        run_once()
 
         sleep(CHECK_INTERVAL)
 
