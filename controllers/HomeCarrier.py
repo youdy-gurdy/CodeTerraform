@@ -45,6 +45,7 @@ ITEMS = [
 ]
 
 ARRIVAL_DISTANCE = 2
+TRAVEL_THROTTLE = 1.0
 
 
 # ==========================================
@@ -597,7 +598,8 @@ def return_home(
     return_to_base(
         pioneer,
         home_coords[0],
-        home_coords[1]
+        home_coords[1],
+        throttle=TRAVEL_THROTTLE
     )
 
     distance = pioneer.nav.get_distance_to(
@@ -684,6 +686,7 @@ def run():
     print("Destination:", DESTINATION)
     print("Source Outposts:", SOURCE_OUTPOSTS)
     print("Item count:", len(ITEMS))
+    print("Travel throttle:", TRAVEL_THROTTLE)
 
     if not validate_items():
         return False
@@ -876,7 +879,8 @@ def run():
         travel_to(
             pioneer,
             coords[0],
-            coords[1]
+            coords[1],
+            throttle=TRAVEL_THROTTLE
         )
 
         distance = pioneer.nav.get_distance_to(

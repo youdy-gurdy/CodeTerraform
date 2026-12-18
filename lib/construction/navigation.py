@@ -11,6 +11,7 @@ from transport.pioneer.navigation import (
 
 ARRIVAL_DISTANCE = 2
 RESERVE_CHECK_INTERVAL = 1
+TRAVEL_THROTTLE = 1.0
 
 
 def travel_to_location(
@@ -24,6 +25,7 @@ def travel_to_location(
         pioneer,
         target_x,
         target_y,
+        throttle=TRAVEL_THROTTLE,
         poll_interval=RESERVE_CHECK_INTERVAL,
         abort_check=abort_check
     )
@@ -52,7 +54,8 @@ def return_to_base(pioneer, base_x, base_y):
     vehicle_return_to_base(
         pioneer,
         base_x,
-        base_y
+        base_y,
+        throttle=TRAVEL_THROTTLE
     )
 
     distance = pioneer.nav.get_distance_to(
