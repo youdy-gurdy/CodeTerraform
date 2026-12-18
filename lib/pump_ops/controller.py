@@ -1,21 +1,98 @@
 # ==========================================
 # PUMP OPS CONTROLLER v1.0
 #
-# Continuously monitors water pumps and
-# dispatches collection by salt fill priority.
+# Startup:
+# - Return to the configured outpost.
+# - Deliver all Pioneer cargo.
+#
+# Main:
+# - Monitors water pumps.
+# - Prioritizes higher fill levels.
+# - Visits nearer pumps first at the same priority.
+# - Uses full throttle for all travel.
 # ==========================================
 
 from pump_ops.monitoring import monitor_water_pumps
 from pump_ops.collection import collect_salt
 
-from transport.pioneer.navigation import travel_to
-from transport.pioneer.operations import return_and_service
+from transport.pioneer.navigation import (
+    travel_to,
+    return_to_base,
+)
+
+from transport.pioneer.delivery import unload_cargo
+from transport.pioneer.power import swap_batteries
 
 
 POLL_INTERVAL = 60
+TRAVEL_THROTTLE = 1.0
 
 
-def get_collection_targets():
+def return_and_service(pioneer, outpost_id):
+
+    outpost = get_component(outpost_id)
+
+    if outpost is None:
+        print("Outpost unavailable:", outpost_id)
+        return False
+
+    coords = outpost.coords()
+
+    return_to_base(
+        pioneer,
+        coords[0],
+        coords[1],
+        throttle=TRAVEL_THROTTLE
+    )
+
+    delivery_ok = unload_cargo(
+        pioneer,
+        outpost_id
+    )
+
+    if not delivery_ok:
+        print("Cargo delivery failed")
+        return False
+
+    power_ok = swap_batteries(
+        pioneer,
+        outpost_id
+    )
+
+    return power_ok
+
+
+def startup_delivery(pioneer, outpost_id):
+
+    print("=== SALT COLLECTOR STARTUP ===")
+
+    outpost = get_component(outpost_id)
+
+    if outpost is None:
+        print("Outpost unavailable:", outpost_id)
+        return False
+
+    coords = outpost.coords()
+
+    return_to_base(
+        pioneer,
+        coords[0],
+        coords[1],
+        throttle=TRAVEL_THROTTLE
+    )
+
+    print("Delivering all cargo")
+
+    if not unload_cargo(pioneer, outpost_id):
+        print("Startup cargo delivery failed")
+        return False
+
+    print("Startup cargo delivery completed")
+
+    return True
+
+
+def get_collection_targets(pioneer):
 
     targets = []
 
@@ -24,10 +101,15 @@ def get_collection_targets():
         if pump["priority"] > 0:
             targets.append(pump)
 
+    # Higher priority first.
+    # At the same priority, visit the nearest pump first.
     targets.sort(
         key=lambda pump: (
             -pump["priority"],
-            -pump["fill_ratio"]
+            pioneer.nav.get_distance_to(
+                pump["x"],
+                pump["y"]
+            )
         )
     )
 
@@ -38,9 +120,13 @@ def run(pioneer, outpost_id):
 
     print("=== WATER PUMP COLLECTION ===")
 
+    if not startup_delivery(pioneer, outpost_id):
+        print("Startup failed. Collection stopped.")
+        return False
+
     while True:
 
-        targets = get_collection_targets()
+        targets = get_collection_targets(pioneer)
 
         print("Collection targets:", len(targets))
 
@@ -65,7 +151,8 @@ def run(pioneer, outpost_id):
             travel_to(
                 pioneer,
                 target["x"],
-                target["y"]
+                target["y"],
+                throttle=TRAVEL_THROTTLE
             )
 
             result = collect_salt(pioneer, pump_id)
