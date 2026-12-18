@@ -1,17 +1,22 @@
 # ==========================================
 # BIO COLLECTION
-# Continuous multi-site biomass collection
+# Capacity-aware single-site biomass collection
 #
 # DESIGN:
 # - Receive biome-specific sites from the entrypoint.
-# - Visit all selected biological sites.
-# - Collect all available species at each target site.
-# - Deliver collected samples to the host outpost.
+# - Check all remaining samples at each site before departure.
+# - Visit only sites whose complete sample output fits in Warehouses.
+# - Collect all available species in one extraction.
+# - Return to the host outpost after every extraction.
+# - Deliver all collected samples before selecting another site.
 # - Recharge at the drone service station.
-# - Skip sites during cooldown and revisit them later.
+# - Skip sites during cooldown or when warehouse capacity is insufficient.
 # - Reuse shared drone transport helpers.
 # - Request Depot permission before unloading.
 # ==========================================
+
+from storage.core.destinations import get_destinations
+from storage.core.query import get_outposts_snapshot
 
 from transport.drone import cargo
 from transport.drone import navigation
@@ -113,6 +118,323 @@ def resolve_components(outpost_id):
     print("DRONE SERVICE STATION:", service_station.id)
 
     return station, service_station
+
+
+# ==========================================
+# INVENTORY SNAPSHOT
+# ==========================================
+
+def get_inventory_snapshot(outpost_id):
+
+    try:
+        snapshot = get_outposts_snapshot([outpost_id])
+
+    except Exception as error:
+        print("INVENTORY SCAN FAILED:", error)
+        return None
+
+    if (
+        not isinstance(snapshot, dict)
+        or not snapshot.get("success", False)
+        or snapshot.get("errors")
+    ):
+        errors = (
+            snapshot.get("errors")
+            if isinstance(snapshot, dict)
+            else "INVALID SNAPSHOT"
+        )
+
+        print("INVENTORY SCAN FAILED:", errors)
+        return None
+
+    return snapshot
+
+
+# ==========================================
+# STATION INVENTORY
+# ==========================================
+
+def get_stack_value(stack, key, default=None):
+
+    try:
+        return getattr(stack, key)
+    except Exception:
+        return default
+
+
+def get_station_material_count(station, item_id):
+
+    try:
+        stacks = station.output.stacks()
+
+    except Exception:
+        return None
+
+    total = 0
+
+    for stack in stacks:
+
+        stack_item = get_stack_value(stack, "id")
+
+        if stack_item is None:
+            stack_item = get_stack_value(stack, "item_id")
+
+        count = get_stack_value(stack, "count", 0)
+
+        if stack_item != item_id:
+            continue
+
+        if not isinstance(count, int) or count < 0:
+            return None
+
+        total += count
+
+    return total
+
+
+# ==========================================
+# SITE SAMPLE INFORMATION
+# ==========================================
+
+def get_site_requests(journal, target_x, target_y):
+
+    try:
+        result = journal.coord_info(
+            target_x,
+            target_y
+        )
+
+    except Exception as error:
+        print(
+            "SITE INFO FAILED:",
+            target_x,
+            target_y,
+            error
+        )
+        return None
+
+    if result is None:
+        print("SITE INFO IS EMPTY:", target_x, target_y)
+        return None
+
+    try:
+        if result.is_empty:
+            print("SITE HAS NO SAMPLE DATA:", target_x, target_y)
+            return None
+
+        life_forms = result.life_forms
+
+    except Exception as error:
+        print(
+            "INVALID SITE INFO:",
+            target_x,
+            target_y,
+            error
+        )
+        return None
+
+    requests = []
+
+    for sample in life_forms:
+
+        try:
+            item_id = sample.type
+            remaining = sample.remaining_tons
+
+        except Exception as error:
+            print("INVALID LIFE FORM SAMPLE:", error)
+            return None
+
+        if not isinstance(item_id, str) or not item_id:
+            print("INVALID SAMPLE TYPE:", item_id)
+            return None
+
+        if not isinstance(remaining, (int, float)) or remaining < 0:
+            print(
+                "INVALID SAMPLE REMAINING:",
+                item_id,
+                remaining
+            )
+            return None
+
+        if remaining <= 0:
+            continue
+
+        requests.append({
+            "item_id": item_id,
+            "quantity": remaining,
+            "properties": None,
+        })
+
+    if not requests:
+        print(
+            "NO REMAINING SAMPLES:",
+            target_x,
+            target_y
+        )
+        return None
+
+    return requests
+
+
+# ==========================================
+# WAREHOUSE CAPACITY
+# ==========================================
+
+def has_site_warehouse_capacity(
+    outpost_id,
+    station,
+    requests,
+    snapshot
+):
+
+    if snapshot is None or not requests:
+        return False
+
+    # Include material already waiting in the Drone Station output.
+    # All species are checked together so empty Warehouse slots
+    # cannot be allocated independently to multiple species.
+
+    combined_requests = []
+
+    for request in requests:
+
+        item_id = request["item_id"]
+        quantity = request["quantity"]
+
+        station_count = get_station_material_count(
+            station,
+            item_id
+        )
+
+        if station_count is None:
+            print(
+                "STATION INVENTORY CHECK FAILED:",
+                item_id
+            )
+            return False
+
+        combined_requests.append({
+            "item_id": item_id,
+            "quantity": quantity + station_count,
+            "properties": request.get("properties"),
+        })
+
+    try:
+        result = get_destinations(
+            outpost_id,
+            combined_requests,
+            ("warehouse",),
+            snapshot=snapshot
+        )
+
+    except Exception as error:
+        print("WAREHOUSE CAPACITY CHECK FAILED:", error)
+        return False
+
+    if not isinstance(result, dict):
+        print("INVALID DESTINATION RESULT")
+        return False
+
+    if not result.get("success", False):
+        print(
+            "WAREHOUSE CAPACITY INSUFFICIENT:",
+            result.get("reason")
+        )
+
+        for item in result.get("items", []):
+
+            print(
+                "CAPACITY:",
+                item.get("item_id"),
+                "REQUIRED:",
+                item.get("requested"),
+                "ALLOCATED:",
+                item.get("allocated"),
+                "UNALLOCATED:",
+                item.get("unallocated")
+            )
+
+        return False
+
+    for item in result.get("items", []):
+
+        if item.get("unallocated", 0) != 0:
+            print(
+                "WAREHOUSE CAPACITY INCOMPLETE:",
+                item.get("item_id"),
+                item.get("unallocated")
+            )
+            return False
+
+    print("ALL SAMPLE WAREHOUSE CAPACITY AVAILABLE")
+
+    for item in result.get("items", []):
+
+        print(
+            "CAPACITY READY:",
+            item.get("item_id"),
+            item.get("requested")
+        )
+
+    return True
+
+
+# ==========================================
+# SITE SELECTION
+# ==========================================
+
+def select_ready_site(
+    journal,
+    station,
+    outpost_id,
+    sites
+):
+
+    snapshot = get_inventory_snapshot(outpost_id)
+
+    if snapshot is None:
+        return None
+
+    for target_x, target_y in sites:
+
+        if not journal.is_ready(target_x, target_y):
+            continue
+
+        requests = get_site_requests(
+            journal,
+            target_x,
+            target_y
+        )
+
+        if requests is None:
+            continue
+
+        print("READY SITE FOUND:", target_x, target_y)
+        print("SITE SAMPLES:", requests)
+
+        if not has_site_warehouse_capacity(
+            outpost_id,
+            station,
+            requests,
+            snapshot
+        ):
+            print(
+                "SITE SKIPPED (WAREHOUSE CAPACITY):",
+                target_x,
+                target_y
+            )
+            continue
+
+        print(
+            "SITE SELECTED:",
+            target_x,
+            target_y
+        )
+
+        return target_x, target_y
+
+    return None
 
 
 # ==========================================
@@ -300,15 +622,6 @@ def deliver_cargo(drone, station_id):
 
 
 # ==========================================
-# SITE READINESS
-# ==========================================
-
-def is_site_ready(journal, target_x, target_y):
-
-    return journal.is_ready(target_x, target_y)
-
-
-# ==========================================
 # EXTRACTION
 # ==========================================
 
@@ -446,60 +759,67 @@ def run(drone, outpost_id, sites):
 
     while True:
 
-        ready_site_found = False
+        selected_site = select_ready_site(
+            journal,
+            station,
+            outpost_id,
+            sites
+        )
 
-        for target_x, target_y in sites:
-
-            if not is_site_ready(journal, target_x, target_y):
-                continue
-
-            ready_site_found = True
-
-            if not go_to_target(drone, target_x, target_y):
-                return
-
-            result = extract_at_site(
-                drone,
-                journal,
-                target_x,
-                target_y
-            )
-
-            if result == "error":
-                return
-
-            if result == "busy":
-                continue
-
-            if result in ("deliver", "deliver_cooling"):
-
-                if not deliver_cargo(drone, station.id):
-                    return
-
-                if not charge_at_service_station(
-                    drone,
-                    service_station
-                ):
-                    return
-
-                continue
-
-            if result == "cooling":
-                drone.set_status(
-                    "Site cooling; continuing to next site"
-                )
-                continue
+        if selected_site is None:
 
             drone.set_status(
-                "Unexpected extraction state",
-                "error"
-            )
-            return
-
-        if not ready_site_found:
-
-            drone.set_status(
-                "All biomass sites cooling; waiting for replenishment"
+                "Waiting for a ready site with full warehouse capacity"
             )
 
             sleep(POLL_INTERVAL)
+            continue
+
+        target_x, target_y = selected_site
+
+        if not go_to_target(drone, target_x, target_y):
+            return
+
+        result = extract_at_site(
+            drone,
+            journal,
+            target_x,
+            target_y
+        )
+
+        if result == "error":
+            return
+
+        if result == "busy":
+            continue
+
+        if result == "cooling":
+            drone.set_status(
+                "Site cooling; checking other sites"
+            )
+            continue
+
+        if result in ("deliver", "deliver_cooling"):
+
+            if not deliver_cargo(drone, station.id):
+                return
+
+            if not charge_at_service_station(
+                drone,
+                service_station
+            ):
+                return
+
+            # The next iteration starts at the outpost,
+            # checks warehouse capacity again, and selects
+            # another site only when every sample can fit.
+            continue
+
+        drone.set_status(
+            "Unexpected extraction state",
+            "error"
+        )
+        return
+
+
+run(self, OUTPOST_ID, SITES)
