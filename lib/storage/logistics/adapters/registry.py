@@ -4,6 +4,7 @@
 # ==========================================
 
 from .sources import (
+    CropAutomatorSourceAdapter,
     SeedMakerSourceAdapter,
     BatteryChargerSourceAdapter,
     DroneStationSourceAdapter,
@@ -14,6 +15,7 @@ from .sources import (
     WarehouseSourceAdapter,
 )
 from .destinations import (
+    CropAutomatorDestinationAdapter,
     TerraformerDestinationAdapter,
     SeedMakerDestinationAdapter,
     WasteDisposalDestinationAdapter,
@@ -30,6 +32,7 @@ from .destinations import (
 
 
 SOURCE_ADAPTERS = [
+    CropAutomatorSourceAdapter(),
     SeedMakerSourceAdapter(),
     BatteryChargerSourceAdapter(),
     DroneStationSourceAdapter(),
@@ -52,6 +55,7 @@ def get_source_adapter(equipment):
 
 
 DESTINATION_ADAPTERS = [
+    CropAutomatorDestinationAdapter(),
     TerraformerDestinationAdapter(),
     SeedMakerDestinationAdapter(),
     WasteDisposalDestinationAdapter(),

@@ -12,6 +12,86 @@ from .common import (
 )
 
 
+class CropAutomatorSourceAdapter:
+
+    name = "crop_automator"
+
+    def supports(self, equipment):
+
+        return (
+            hasattr(equipment, "input")
+            and hasattr(equipment, "output")
+            and callable(getattr(equipment, "harvest", None))
+            and callable(getattr(equipment, "plant", None))
+            and callable(getattr(equipment, "apply", None))
+            and callable(getattr(equipment, "cell", None))
+        )
+
+    def count(self, equipment, item_id, properties=None):
+
+        return get_item_count(
+            equipment.output,
+            item_id,
+            properties
+        )
+
+    def validate(
+        self,
+        equipment,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        source_count = self.count(
+            equipment,
+            item_id,
+            properties
+        )
+
+        if source_count < quantity:
+
+            return False, "insufficient_stock", {
+                "source_count": source_count,
+                "required": quantity,
+                "properties": properties,
+            }
+
+        return True, "ok", {
+            "source_count": source_count,
+            "properties": properties,
+        }
+
+    def transfer(
+        self,
+        source,
+        destination,
+        destination_id,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        connection = source.output.connect(destination_id)
+
+        if connection.status != "ok":
+            return None, connection
+
+        connected_id = source.output.connected_id()
+
+        if connected_id != destination_id:
+            return None, connection
+
+        result = source.output.send(
+            item_id,
+            quantity,
+            properties,
+            "exact"
+        )
+
+        return result, connection
+
+
 class PioneerSourceAdapter:
 
     name = "pioneer"
