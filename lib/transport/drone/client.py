@@ -4,7 +4,8 @@
 #
 # DESIGN:
 # - Request permission before unloading at a Depot.
-# - Validate the Depot response.
+# - Ignore unrelated responses on the shared Drone channel.
+# - Validate the matching Depot response.
 # - Execute the caller's unload operation.
 # - Undock before sending the completion message.
 # - Let the Depot detect departure if undocking fails.
@@ -72,6 +73,53 @@ def unload_with_permission(
 
         if response is None:
             sleep(poll_interval)
+            continue
+
+        if not response.get("success"):
+
+            print(
+                "DEPOT UNLOAD RESPONSE FAILED:",
+                response.get("status")
+            )
+            return False
+
+        message = response.get("message")
+
+        if not isinstance(message, dict):
+
+            print(
+                "DEPOT UNLOAD RESPONSE FAILED:",
+                "invalid_message"
+            )
+            return False
+
+        response_type = message.get("type")
+
+        if response_type != "unload_permission":
+
+            print(
+                "DEPOT UNLOAD: IGNORING UNRELATED RESPONSE:",
+                response_type
+            )
+
+            continue
+
+        if message.get("drone_id") != getattr(drone, "id", None):
+
+            print(
+                "DEPOT UNLOAD: IGNORING RESPONSE FOR ANOTHER DRONE:",
+                message.get("drone_id")
+            )
+
+            continue
+
+        if message.get("depot_id") != depot_id:
+
+            print(
+                "DEPOT UNLOAD: IGNORING RESPONSE FROM ANOTHER DEPOT:",
+                message.get("depot_id")
+            )
+
             continue
 
         validated = validate_response(
