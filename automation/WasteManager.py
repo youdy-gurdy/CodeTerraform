@@ -1,3 +1,4 @@
+
 # ==========================================
 # WASTE MANAGER v1.2
 #
@@ -25,6 +26,46 @@ MANAGED_ITEMS = {
     ],
     "outpost_17": [
         "tar",
+    ],
+    "outpost_12": [
+        "sea_algae",
+        "tide_moss",
+        "shore_lichen",
+        "brine_plankton",
+        "salt_crust",
+        "coral_fungus",  
+    ],
+    "outpost_13": [
+        "stone_lichen",
+        "crystal_spores",
+        "deep_algae",
+        "stone_mat",
+        "cave_fungus",
+        "cave_moss,"
+    ],
+    "outpost_14": [
+        "vent_algae",
+        "steam_moss",
+        "heat_lichen",
+        "hot_spores",
+        "heat_crust",
+        "vent_fungus",
+    ],
+    "outpost_15": [
+        "ice_algae",
+        "snow_moss",
+        "frost_lichen",
+        "cold_spores",
+        "ice_crust",
+        "frost_fungus",
+    ],
+    "outpost_16": [
+        "sulfur_moss",
+        "cinder_lichen",
+        "ash_spores",
+        "lava_algae",
+        "magma_crust",
+        "black_fungus",
     ],
 }
 
