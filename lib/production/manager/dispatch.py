@@ -21,13 +21,18 @@ def validate_recipe(recipe_data):
         return False
 
     recipe_id = recipe_data.get("recipe")
-    inputs = recipe_data.get("inputs")
+    inputs = recipe_data.get("inputs", {})
+    fluid_inputs = recipe_data.get("fluid_inputs", {})
     output_count = recipe_data.get("output_count")
 
     if not recipe_id:
         return False
 
-    if not isinstance(inputs, dict) or not inputs:
+    if (
+        not isinstance(inputs, dict)
+        or not isinstance(fluid_inputs, dict)
+        or (not inputs and not fluid_inputs)
+    ):
         return False
 
     if (
@@ -40,6 +45,18 @@ def validate_recipe(recipe_data):
     for material, amount in inputs.items():
 
         if not material:
+            return False
+
+        if (
+            not isinstance(amount, (int, float))
+            or isinstance(amount, bool)
+            or amount <= 0
+        ):
+            return False
+
+    for fluid, amount in fluid_inputs.items():
+
+        if not fluid:
             return False
 
         if (
@@ -162,6 +179,7 @@ def calculate_batches(
     if not validate_recipe(recipe_data):
         return 0
 
+    inputs = recipe_data.get("inputs", {})
     totals = inventory.get("material_totals", {})
 
     output_count = recipe_data.get("output_count", 1)
@@ -174,8 +192,7 @@ def calculate_batches(
 
     if storage is None:
 
-        # No local storage record: machine and material limits apply.
-        # Destination capacity is checked immediately before dispatch.
+        # No storage capacity available.
         batches_needed = None
 
     else:
@@ -212,6 +229,16 @@ def calculate_batches(
             batches_by_storage
         )
 
+    # Fluid-only recipes:
+    # Fluids are supplied automatically.
+    # Use the storage target without solid input limits.
+    if not inputs:
+
+        if batches_needed is None:
+            return 0
+
+        return max(0, int(batches_needed))
+
     if batches_needed is not None and batches_needed <= 0:
         return 0
 
@@ -222,7 +249,7 @@ def calculate_batches(
     )
 
     input_per_batch = sum(
-        recipe_data["inputs"].values()
+        inputs.values()
     )
 
     if input_per_batch <= 0:
@@ -234,7 +261,7 @@ def calculate_batches(
 
     batches_by_material = None
 
-    for material, required in recipe_data["inputs"].items():
+    for material, required in inputs.items():
 
         available = totals.get(material, 0)
         possible = available // required

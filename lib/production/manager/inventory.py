@@ -151,17 +151,47 @@ def get_item_storage(item_id, equipment, storage_cache=None):
             storage_cache[item_id] = None
         return None
 
-    if not matches:
-        if storage_cache is not None:
-            storage_cache[item_id] = None
-        return None
+    if matches:
+        result = matches[0]
 
-    result = matches[0]
+        if storage_cache is not None:
+            storage_cache[item_id] = result
+
+        return result
+
+    # No existing item stack:
+    # Use one available empty Warehouse slot as zero-stock storage.
+    for entry in equipment:
+
+        if entry.get("type") != "warehouse":
+            continue
+
+        if entry.get("empty_slots", 0) <= 0:
+            continue
+
+        slot_capacity = entry.get("slot_capacity", 0)
+
+        if slot_capacity <= 0:
+            continue
+
+        result = {
+            "id": entry.get("id"),
+            "material": item_id,
+            "count": 0,
+            "capacity": slot_capacity,
+            "space": slot_capacity,
+            "equipment_type": "warehouse",
+        }
+
+        if storage_cache is not None:
+            storage_cache[item_id] = result
+
+        return result
 
     if storage_cache is not None:
-        storage_cache[item_id] = result
+        storage_cache[item_id] = None
 
-    return result
+    return None
 
 
 def get_fill(item_id, equipment, storage_cache=None):
@@ -207,8 +237,8 @@ def update_targets(
 
         if storage is None:
 
-            # No local storage slot means zero local stock.
-            # Dispatch performs the actual destination capacity check.
+            # No storage capacity available.
+            # Dispatch destination checks remain authoritative.
             target_items.add(item_id)
             continue
 
