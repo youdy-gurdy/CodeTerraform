@@ -1,6 +1,6 @@
 # ==========================================
 # DRONE DEPOT
-# CONTROLLER v1.2
+# CONTROLLER v1.3
 #
 # DESIGN:
 # - Receive drone supply and unload requests.
@@ -9,7 +9,11 @@
 # - Grant unload permission only while idle.
 # - Release unload lock after completion or departure.
 # - Automatically deliver Depot output to Warehouses.
-# - Pause automatic delivery while a Drone is docked.
+# - Protect supplied materials until the requesting
+#   Drone undocks.
+# - Allow automatic delivery while other Drones are docked.
+# - Recover existing Depot stock on startup without waiting
+#   for docked Drones.
 # - Preserve automatic delivery failure handling.
 # - Keep Signal Bus processing non-blocking.
 # ==========================================
@@ -98,6 +102,17 @@ class DroneDepotController:
 
         self.state = "idle"
         self.active_drone_id = None
+
+        # Materials supplied to each Drone are protected
+        # until that Drone leaves the Station.
+        #
+        # {
+        #     "drone_1": {
+        #         "fertilizer": 100,
+        #         "seed_sunpetal": 50,
+        #     }
+        # }
+        self.supply_reservations = {}
 
         # Preserve automatic delivery failure suppression.
         self.last_failures = {}
@@ -470,6 +485,106 @@ class DroneDepotController:
             return 0, "destination_read_error"
 
     # ==========================================
+    # SUPPLY RESERVATIONS
+    # ==========================================
+
+    def reserve_supply(
+        self,
+        drone_id,
+        item_id,
+        quantity
+    ):
+
+        if (
+            not isinstance(quantity, int)
+            or isinstance(quantity, bool)
+            or quantity <= 0
+        ):
+            return
+
+        reservations = self.supply_reservations.get(
+            drone_id
+        )
+
+        if reservations is None:
+
+            reservations = {}
+
+            self.supply_reservations[drone_id] = reservations
+
+        reservations[item_id] = (
+            reservations.get(item_id, 0)
+            + quantity
+        )
+
+        print(
+            "DEPOT SUPPLY RESERVED:",
+            drone_id,
+            item_id,
+            quantity
+        )
+
+    def get_reserved_quantity(self, item_id):
+
+        total = 0
+
+        for reservations in self.supply_reservations.values():
+
+            quantity = reservations.get(
+                item_id,
+                0
+            )
+
+            if (
+                isinstance(quantity, int)
+                and not isinstance(quantity, bool)
+                and quantity > 0
+            ):
+                total += quantity
+
+        return total
+
+    def update_supply_reservations(self):
+
+        try:
+
+            docked = self.station.get_docked()
+
+        except Exception as error:
+
+            print(
+                "DEPOT RESERVATION DOCK CHECK ERROR:",
+                str(error)
+            )
+
+            return None
+
+        if docked is None:
+            return None
+
+        docked_ids = set(docked)
+
+        released = []
+
+        for drone_id in list(self.supply_reservations.keys()):
+
+            if drone_id in docked_ids:
+                continue
+
+            released.append(drone_id)
+
+            del self.supply_reservations[drone_id]
+
+        for drone_id in released:
+
+            print(
+                "DEPOT SUPPLY RESERVATION RELEASED:",
+                drone_id
+            )
+
+        return docked_ids
+
+    # ==========================================
     # SUPPLY
     # ==========================================
 
@@ -697,6 +812,21 @@ class DroneDepotController:
                 item_id,
                 quantity
             )
+
+            moved = result.get("moved", 0)
+
+            # Protect supplied materials before returning to idle.
+            if (
+                isinstance(moved, int)
+                and not isinstance(moved, bool)
+                and moved > 0
+            ):
+
+                self.reserve_supply(
+                    drone_id,
+                    item_id,
+                    moved
+                )
 
         except Exception as error:
 
@@ -930,14 +1060,18 @@ class DroneDepotController:
     # AUTOMATIC STORAGE DELIVERY
     # ==========================================
 
-    def deliver_stack(self, stack):
+    def deliver_stack(
+        self,
+        stack,
+        quantity=None
+    ):
 
         item_id = self.get_value(
             stack,
             "id"
         )
 
-        quantity = self.get_value(
+        stack_quantity = self.get_value(
             stack,
             "count",
             0
@@ -952,15 +1086,29 @@ class DroneDepotController:
             return None
 
         if (
+            not isinstance(stack_quantity, int)
+            or isinstance(stack_quantity, bool)
+            or stack_quantity <= 0
+        ):
+            return None
+
+        if properties is not None:
+            return None
+
+        if quantity is None:
+            quantity = stack_quantity
+
+        if (
             not isinstance(quantity, int)
             or isinstance(quantity, bool)
             or quantity <= 0
         ):
             return None
 
-        # Items with custom properties are not supported.
-        if properties is not None:
-            return None
+        quantity = min(
+            quantity,
+            stack_quantity
+        )
 
         return execute_transfer_auto(
             source_id=self.depot_id,
@@ -969,33 +1117,15 @@ class DroneDepotController:
             properties=None
         )
 
-    def process_auto_delivery(self, ignore_docked=False):
+    def process_auto_delivery(self):
 
         if self.state != "idle":
             return
 
-        # Pause automatic delivery while any Drone is docked,
-        # except during the one-time startup recovery.
-        # This prevents supplied materials from being returned
-        # to Warehouses before the Drone can load its cargo.
-        if not ignore_docked:
+        docked_ids = self.update_supply_reservations()
 
-            try:
-
-                docked = self.station.get_docked()
-
-            except Exception as error:
-
-                print(
-                    "DEPOT DOCK STATUS ERROR:",
-                    str(error)
-                )
-
-                # Fail closed when docking state is unknown.
-                return
-
-            if docked:
-                return
+        if docked_ids is None:
+            return
 
         try:
 
@@ -1049,12 +1179,28 @@ class DroneDepotController:
             if properties is not None:
                 continue
 
+            # Do not return materials reserved for docked Drones.
+            reserved = self.get_reserved_quantity(
+                item_id
+            )
+
+            deliverable = max(
+                0,
+                quantity - reserved
+            )
+
+            if deliverable <= 0:
+                continue
+
             if not self.begin_delivery():
                 break
 
             try:
 
-                result = self.deliver_stack(stack)
+                result = self.deliver_stack(
+                    stack,
+                    deliverable
+                )
 
                 if result is None:
                     continue
@@ -1208,7 +1354,7 @@ class DroneDepotController:
     def run(self):
 
         print(
-            "=== DRONE DEPOT CONTROLLER v1.2 ==="
+            "=== DRONE DEPOT CONTROLLER v1.3 ==="
         )
 
         print("DEPOT:", self.depot_id)
@@ -1218,36 +1364,14 @@ class DroneDepotController:
         print("SUPPLY REQUESTS: ENABLED")
         print("UNLOAD PERMISSION: ENABLED")
         print("AUTOMATIC STORAGE DELIVERY: ENABLED")
-        print("AUTO DELIVERY PAUSE WHILE DOCKED: ENABLED")
+        print("SUPPLY RESERVATIONS: ENABLED")
+        print("AUTO DELIVERY WHILE DOCKED: ENABLED")
+        print("STARTUP RECOVERY: IMMEDIATE")
         print("POLL INTERVAL:", self.poll_interval)
 
         self.set_status(
             "Depot controller started"
         )
-
-        # Recover materials left in the Depot by a previous run.
-        # This runs once before normal docking protection begins.
-        print("DEPOT STARTUP RECOVERY: BEGIN")
-
-        try:
-
-            self.process_auto_delivery(
-                ignore_docked=True
-            )
-
-        except Exception as error:
-
-            print(
-                "DEPOT STARTUP RECOVERY ERROR:",
-                str(error)
-            )
-
-            self.set_status(
-                "Depot startup recovery error",
-                "warn"
-            )
-
-        print("DEPOT STARTUP RECOVERY: COMPLETE")
 
         while True:
 
