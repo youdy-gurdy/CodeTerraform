@@ -969,30 +969,33 @@ class DroneDepotController:
             properties=None
         )
 
-    def process_auto_delivery(self):
+    def process_auto_delivery(self, ignore_docked=False):
 
         if self.state != "idle":
             return
 
-        # Pause automatic delivery while any Drone is docked.
+        # Pause automatic delivery while any Drone is docked,
+        # except during the one-time startup recovery.
         # This prevents supplied materials from being returned
         # to Warehouses before the Drone can load its cargo.
-        try:
+        if not ignore_docked:
 
-            docked = self.station.get_docked()
+            try:
 
-        except Exception as error:
+                docked = self.station.get_docked()
 
-            print(
-                "DEPOT DOCK STATUS ERROR:",
-                str(error)
-            )
+            except Exception as error:
 
-            # Fail closed when docking state is unknown.
-            return
+                print(
+                    "DEPOT DOCK STATUS ERROR:",
+                    str(error)
+                )
 
-        if docked:
-            return
+                # Fail closed when docking state is unknown.
+                return
+
+            if docked:
+                return
 
         try:
 
@@ -1221,6 +1224,30 @@ class DroneDepotController:
         self.set_status(
             "Depot controller started"
         )
+
+        # Recover materials left in the Depot by a previous run.
+        # This runs once before normal docking protection begins.
+        print("DEPOT STARTUP RECOVERY: BEGIN")
+
+        try:
+
+            self.process_auto_delivery(
+                ignore_docked=True
+            )
+
+        except Exception as error:
+
+            print(
+                "DEPOT STARTUP RECOVERY ERROR:",
+                str(error)
+            )
+
+            self.set_status(
+                "Depot startup recovery error",
+                "warn"
+            )
+
+        print("DEPOT STARTUP RECOVERY: COMPLETE")
 
         while True:
 
