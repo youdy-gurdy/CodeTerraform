@@ -46,25 +46,18 @@
 # ============================================================
 
 from storage.core.equipment import get_home_outpost_reference
+from cultivation.config import (
+    FERTILIZER_ID,
+    GROWTH_ACCELERANT_ID,
+    STOCK_TARGET,
+    STOCK_REPLENISH_THRESHOLD,
+    ACCELERANT_DURATION_HOURS,
+    ACCELERANT_SPEED_MULTIPLIER,
+    FERTILIZER_DURATION_HOURS,
+    OUTPUT_TRANSFER_THRESHOLD,
+    POLL_INTERVAL,
+)
 from cultivation.controller import CropAutomatorController
-
-
-# ============================================================
-# MATERIAL CONFIGURATION
-# ============================================================
-
-FERTILIZER_ID = "fertilizer"
-GROWTH_ACCELERANT_ID = "growth_accelerant"
-
-STOCK_TARGET = 50
-STOCK_REPLENISH_THRESHOLD = 20
-
-ACCELERANT_DURATION_HOURS = 8
-ACCELERANT_SPEED_MULTIPLIER = 2
-FERTILIZER_DURATION_HOURS = 8
-
-OUTPUT_TRANSFER_THRESHOLD = 10000
-POLL_INTERVAL = 1
 
 
 # ============================================================

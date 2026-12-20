@@ -4,6 +4,17 @@
 # ==========================================
 
 
+from cultivation.config import (
+    FERTILIZER_ID,
+    GROWTH_ACCELERANT_ID,
+    STOCK_TARGET,
+    STOCK_REPLENISH_THRESHOLD,
+    OUTPUT_TRANSFER_THRESHOLD,
+    POLL_INTERVAL,
+    ACCELERANT_DURATION_HOURS,
+    ACCELERANT_SPEED_MULTIPLIER,
+    FERTILIZER_DURATION_HOURS,
+)
 from cultivation.assignment import get_assigned_sectors
 from cultivation.logistics import CropAutomatorLogistics
 from cultivation.jobs import CropAutomatorJobs
@@ -18,15 +29,15 @@ class CropAutomatorController:
         outpost,
         plant_layout,
         crop_config,
-        fertilizer_id="fertilizer",
-        accelerant_id="growth_accelerant",
-        stock_target=50,
-        replenish_threshold=20,
-        output_transfer_threshold=10000,
-        poll_interval=1,
-        accelerant_duration_hours=8,
-        accelerant_speed_multiplier=2,
-        fertilizer_duration_hours=8,
+        fertilizer_id=FERTILIZER_ID,
+        accelerant_id=GROWTH_ACCELERANT_ID,
+        stock_target=STOCK_TARGET,
+        replenish_threshold=STOCK_REPLENISH_THRESHOLD,
+        output_transfer_threshold=OUTPUT_TRANSFER_THRESHOLD,
+        poll_interval=POLL_INTERVAL,
+        accelerant_duration_hours=ACCELERANT_DURATION_HOURS,
+        accelerant_speed_multiplier=ACCELERANT_SPEED_MULTIPLIER,
+        fertilizer_duration_hours=FERTILIZER_DURATION_HOURS,
         sleep_fn=None,
         log_fn=print
     ):
