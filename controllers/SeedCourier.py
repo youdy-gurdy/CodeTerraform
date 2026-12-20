@@ -1,7 +1,8 @@
 # ============================================================
-# SEED COURIER v1.2
+# SEED COURIER v1.3
 #
 # DESIGN:
+# - Deliver any seed cargo already aboard the Drone first.
 # - Monitor all seed stocks in the home Warehouses.
 # - Sort all seeds below the threshold by lowest stock.
 # - Scan source Warehouse stock once.
@@ -449,6 +450,33 @@ def select_available_seed(
 
 
 # ============================================================
+# EXISTING SEED CARGO
+# ============================================================
+
+def find_loaded_seed(drone):
+
+    loaded_items = cargo.items(drone)
+
+    for item_id in SEED_IDS:
+
+        if item_id not in loaded_items:
+            continue
+
+        amount = cargo.count(
+            drone,
+            item_id
+        )
+
+        if amount > 0:
+            return (
+                item_id,
+                amount
+            )
+
+    return None
+
+
+# ============================================================
 # DEPOT SUPPLY
 # ============================================================
 
@@ -803,7 +831,7 @@ def deliver_seed(
 
 def run(drone):
 
-    print("=== SEED COURIER v1.2 ===")
+    print("=== SEED COURIER v1.3 ===")
 
     print("SOURCE:", SOURCE_OUTPOST_ID)
     print("THRESHOLD:", STOCK_THRESHOLD)
@@ -877,6 +905,58 @@ def run(drone):
         return
 
     while True:
+
+        # ----------------------------------
+        # Deliver any seed cargo already
+        # aboard the Drone before selecting
+        # another seed for replenishment.
+        # ----------------------------------
+
+        loaded_seed = find_loaded_seed(drone)
+
+        if loaded_seed is not None:
+
+            item_id, loaded = loaded_seed
+
+            print(
+                "EXISTING SEED CARGO FOUND:",
+                item_id,
+                loaded
+            )
+
+            if not deliver_seed(
+                drone,
+                home_station,
+                home_outpost_id,
+                item_id
+            ):
+
+                print(
+                    "EXISTING SEED DELIVERY FAILED:",
+                    item_id
+                )
+
+                return
+
+            if not service.charge_at_station(
+                drone,
+                service_station,
+                THROTTLE,
+                CHARGE_TARGET,
+                POLL_INTERVAL
+            ):
+
+                print("POST-DELIVERY CHARGE FAILED")
+
+                return
+
+            print(
+                "EXISTING SEED DELIVERY COMPLETED:",
+                item_id,
+                loaded
+            )
+
+            continue
 
         # ----------------------------------
         # Monitor home Warehouse stocks.
