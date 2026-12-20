@@ -116,7 +116,7 @@ def travel_to_station(
 
     action = drone.go_to_station(station_id)
 
-    if action.status != "ok":
+    if action.status not in ("ok", "traveling"):
         return False
 
     if not set_throttle(drone, throttle):
