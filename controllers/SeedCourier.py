@@ -1,19 +1,13 @@
 # ============================================================
-# SEED COURIER v1.3
+# SEED COURIER v1.4
 #
 # DESIGN:
-# - Deliver any seed cargo already aboard the Drone first.
-# - Monitor all seed stocks in the home Warehouses.
-# - Sort all seeds below the threshold by lowest stock.
-# - Scan source Warehouse stock once.
-# - Skip seeds with insufficient source stock.
-# - Select the first seed with sufficient source stock.
-# - Do not travel if no candidate can be supplied.
-# - Request the configured quantity from the source Drone Station.
-# - Load supplied seeds onto the Drone.
-# - Deliver seeds to the home Drone Station.
-# - Wait for automatic Depot-to-Warehouse delivery.
-# - Recharge and repeat continuously.
+# - Monitor home seed stocks.
+# - Select low-stock seeds with sufficient source inventory.
+# - Request and load each seed type before the next request.
+# - Use a separate Cargo Pod for each seed type.
+# - Deliver all loaded seeds together.
+# - Recharge and repeat.
 # ============================================================
 
 from storage.core.equipment import (
@@ -52,6 +46,12 @@ REPLENISH_QUANTITY = 200
 DRONE_STATION_TYPES = (
     "drone_station",
     "drone_station_large",
+)
+
+CARGO_POD_MODULE_IDS = (
+    "cargo_pod_small",
+    "cargo_pod_medium",
+    "cargo_pod_large",
 )
 
 THROTTLE = 1.0
@@ -118,6 +118,18 @@ def resolve_drone_station(outpost):
     return stations[0]
 
 
+def get_cargo_pod_count(drone):
+
+    count = 0
+
+    for slot in drone.modules():
+
+        if slot.module_id in CARGO_POD_MODULE_IDS:
+            count += 1
+
+    return count
+
+
 def resolve_service_station(outpost):
 
     if outpost is None:
@@ -149,21 +161,22 @@ def resolve_service_station(outpost):
 
 
 # ============================================================
-# HOME WAREHOUSE INVENTORY
+# WAREHOUSE INVENTORY
 # ============================================================
 
-def get_home_warehouse_counts(home_outpost_id):
+def get_warehouse_counts(outpost_id, label):
 
     try:
 
         snapshot = get_outposts_snapshot([
-            home_outpost_id
+            outpost_id
         ])
 
     except Exception as error:
 
         print(
-            "HOME INVENTORY SCAN ERROR:",
+            label,
+            "INVENTORY SCAN ERROR:",
             str(error)
         )
 
@@ -172,14 +185,15 @@ def get_home_warehouse_counts(home_outpost_id):
     if (
         not snapshot.get("success")
         or snapshot.get("errors")
-        or home_outpost_id not in snapshot.get(
+        or outpost_id not in snapshot.get(
             "scanned_outposts",
             []
         )
     ):
 
         print(
-            "HOME INVENTORY SCAN FAILED:",
+            label,
+            "INVENTORY SCAN FAILED:",
             snapshot.get("errors")
         )
 
@@ -194,7 +208,7 @@ def get_home_warehouse_counts(home_outpost_id):
 
     for equipment in snapshot.get("equipment", []):
 
-        if equipment.get("outpost_id") != home_outpost_id:
+        if equipment.get("outpost_id") != outpost_id:
             continue
 
         if equipment.get("type") != "warehouse":
@@ -235,108 +249,31 @@ def get_home_warehouse_counts(home_outpost_id):
 
     if warehouse_count <= 0:
 
-        print("HOME WAREHOUSE NOT FOUND")
+        print(
+            label,
+            "WAREHOUSE NOT FOUND:",
+            outpost_id
+        )
 
         return None
 
     return counts
 
 
-# ============================================================
-# SOURCE WAREHOUSE INVENTORY
-# ============================================================
+def get_home_warehouse_counts(home_outpost_id):
+
+    return get_warehouse_counts(
+        home_outpost_id,
+        "HOME"
+    )
+
 
 def get_source_warehouse_counts(source_outpost_id):
 
-    try:
-
-        snapshot = get_outposts_snapshot([
-            source_outpost_id
-        ])
-
-    except Exception as error:
-
-        print(
-            "SOURCE INVENTORY SCAN ERROR:",
-            str(error)
-        )
-
-        return None
-
-    if (
-        not snapshot.get("success")
-        or snapshot.get("errors")
-        or source_outpost_id not in snapshot.get(
-            "scanned_outposts",
-            []
-        )
-    ):
-
-        print(
-            "SOURCE INVENTORY SCAN FAILED:",
-            snapshot.get("errors")
-        )
-
-        return None
-
-    counts = {
-        item_id: 0
-        for item_id in SEED_IDS
-    }
-
-    warehouse_count = 0
-
-    for equipment in snapshot.get("equipment", []):
-
-        if equipment.get("outpost_id") != source_outpost_id:
-            continue
-
-        if equipment.get("type") != "warehouse":
-            continue
-
-        if not equipment.get("powered"):
-            continue
-
-        warehouse_count += 1
-
-        for stack in equipment.get("stacks", []):
-
-            item_id = stack.get("item_id")
-
-            if item_id not in counts:
-                continue
-
-            if stack.get("properties") is not None:
-                continue
-
-            amount = stack.get("count", 0)
-
-            if (
-                not isinstance(amount, int)
-                or isinstance(amount, bool)
-                or amount < 0
-            ):
-
-                print(
-                    "INVALID SOURCE SEED COUNT:",
-                    item_id,
-                    amount
-                )
-
-                return None
-
-            counts[item_id] += amount
-
-    if warehouse_count <= 0:
-
-        print(
-            "SOURCE WAREHOUSE NOT FOUND:",
-            source_outpost_id
-        )
-
-        return None
-
-    return counts
+    return get_warehouse_counts(
+        source_outpost_id,
+        "SOURCE"
+    )
 
 
 # ============================================================
@@ -372,9 +309,6 @@ def select_seed(counts):
                 item_id
             ))
 
-    if not candidates:
-        return []
-
     candidates.sort(
         key=lambda entry: (
             entry[0],
@@ -385,10 +319,12 @@ def select_seed(counts):
     return candidates
 
 
-def select_available_seed(
+def select_available_seeds(
     candidates,
     source_counts
 ):
+
+    available = []
 
     for home_stock, item_id in candidates:
 
@@ -432,35 +368,24 @@ def select_available_seed(
 
             continue
 
-        print(
-            "SEED SELECTED:",
+        available.append((
+            home_stock,
             item_id,
-            "HOME:",
-            home_stock,
-            "SOURCE:",
             source_stock
-        )
+        ))
 
-        return (
-            home_stock,
-            item_id
-        )
-
-    return None
+    return available
 
 
 # ============================================================
-# EXISTING SEED CARGO
+# CARGO INVENTORY
 # ============================================================
 
-def find_loaded_seed(drone):
+def find_loaded_seeds(drone):
 
-    loaded_items = cargo.items(drone)
+    loaded = []
 
     for item_id in SEED_IDS:
-
-        if item_id not in loaded_items:
-            continue
 
         amount = cargo.count(
             drone,
@@ -468,16 +393,63 @@ def find_loaded_seed(drone):
         )
 
         if amount > 0:
-            return (
+            loaded.append((
                 item_id,
                 amount
-            )
+            ))
 
-    return None
+    return loaded
 
 
 # ============================================================
-# DEPOT SUPPLY
+# DRONE STATION OUTPUT
+# ============================================================
+
+def get_station_output_count(
+    station,
+    item_id
+):
+
+    try:
+
+        stacks = station.output.stacks()
+
+    except Exception as error:
+
+        print(
+            "SOURCE STATION OUTPUT SCAN ERROR:",
+            item_id,
+            str(error)
+        )
+
+        return None
+
+    total = 0
+
+    for stack in stacks:
+
+        if stack.id != item_id:
+            continue
+
+        if stack.properties is not None:
+            continue
+
+        amount = stack.count
+
+        if (
+            not isinstance(amount, int)
+            or isinstance(amount, bool)
+            or amount < 0
+        ):
+            return None
+
+        total += amount
+
+    return total
+
+
+# ============================================================
+# DEPOT SUPPLY REQUEST
 # ============================================================
 
 def request_seed(
@@ -486,6 +458,9 @@ def request_seed(
     item_id,
     quantity
 ):
+
+    if quantity <= 0:
+        return 0
 
     comms = get_component("comms")
 
@@ -507,6 +482,7 @@ def request_seed(
 
         print(
             "SEED SUPPLY REQUEST FAILED:",
+            item_id,
             request.get("status"),
             request.get("message")
         )
@@ -552,6 +528,7 @@ def request_seed(
 
             print(
                 "INVALID SUPPLY RESPONSE:",
+                item_id,
                 validated.get("status")
             )
 
@@ -589,46 +566,199 @@ def request_seed(
 
 
 # ============================================================
-# MATERIAL LOADING
+# LOAD ONE SEED TYPE
 # ============================================================
 
-def load_seed(drone, item_id, quantity):
+def load_seed(
+    drone,
+    source_station,
+    item_id,
+    supplied
+):
 
-    if quantity <= 0:
+    if supplied <= 0:
         return 0
 
-    available_space = cargo.space_for(
-        drone,
-        item_id
+    print(
+        "WAITING FOR SEED AT STATION OUTPUT:",
+        item_id,
+        supplied
     )
 
-    load_quantity = min(
-        quantity,
-        available_space
-    )
+    while True:
 
-    if load_quantity <= 0:
+        if is_stalled(drone):
+
+            print(
+                "SEED LOADING STOPPED:",
+                drone.status()
+            )
+
+            return 0
+
+        output_count = get_station_output_count(
+            source_station,
+            item_id
+        )
+
+        if output_count is None:
+
+            print(
+                "SEED STATION OUTPUT UNKNOWN:",
+                item_id
+            )
+
+            sleep(POLL_INTERVAL)
+
+            continue
+
+        cargo_before = cargo.count(
+            drone,
+            item_id
+        )
+
+        available_space = cargo.space_for(
+            drone,
+            item_id
+        )
+
+        load_quantity = min(
+            supplied,
+            output_count,
+            available_space
+        )
+
+        if load_quantity <= 0:
+
+            print(
+                "SEED NOT READY TO LOAD:",
+                item_id,
+                "STATION OUTPUT:",
+                output_count,
+                "CARGO SPACE:",
+                available_space
+            )
+
+            sleep(POLL_INTERVAL)
+
+            continue
 
         print(
-            "DRONE CARGO HAS NO AVAILABLE SPACE:",
+            "LOADING SEED:",
+            item_id,
+            load_quantity
+        )
+
+        reported_moved = cargo.load(
+            drone,
+            item_id,
+            load_quantity
+        )
+
+        cargo_after = cargo.count(
+            drone,
+            item_id
+        )
+
+        loaded = max(
+            0,
+            cargo_after - cargo_before
+        )
+
+        output_after = get_station_output_count(
+            source_station,
+            item_id
+        )
+
+        print(
+            "SEED LOAD RESULT:",
+            item_id,
+            "REPORTED:",
+            reported_moved,
+            "CARGO BEFORE:",
+            cargo_before,
+            "CARGO AFTER:",
+            cargo_after,
+            "OUTPUT BEFORE:",
+            output_count,
+            "OUTPUT AFTER:",
+            output_after
+        )
+
+        if loaded > 0:
+
+            print(
+                "SEED LOADED:",
+                item_id,
+                loaded
+            )
+
+            return loaded
+
+        print(
+            "SEED LOAD NOT CONFIRMED - RETRYING:",
+            item_id
+        )
+
+        sleep(POLL_INTERVAL)
+
+
+def request_and_load_seed(
+    drone,
+    source_station,
+    depot_id,
+    item_id,
+    quantity
+):
+
+    # Do not request the next seed until this one
+    # has actually been loaded into Drone Cargo.
+
+    supplied = request_seed(
+        drone,
+        depot_id,
+        item_id,
+        quantity
+    )
+
+    if supplied <= 0:
+
+        print(
+            "NO SEED SUPPLIED:",
             item_id
         )
 
         return 0
 
-    moved = cargo.load(
+    loaded = load_seed(
         drone,
+        source_station,
         item_id,
-        load_quantity
+        supplied
     )
+
+    if loaded <= 0:
+        return 0
+
+    if loaded < supplied:
+
+        print(
+            "PARTIAL SEED LOAD:",
+            item_id,
+            "SUPPLIED:",
+            supplied,
+            "LOADED:",
+            loaded
+        )
 
     print(
-        "SEED LOADED:",
+        "SEED TYPE COMPLETED:",
         item_id,
-        moved
+        "LOADED:",
+        loaded
     )
 
-    return moved
+    return loaded
 
 
 # ============================================================
@@ -671,6 +801,19 @@ def unload_seed(drone, item_id):
             )
 
             return False
+
+
+def unload_all_seeds(drone):
+
+    for item_id in SEED_IDS:
+
+        if not unload_seed(
+            drone,
+            item_id
+        ):
+            return False
+
+    return True
 
 
 # ============================================================
@@ -735,20 +878,29 @@ def wait_for_warehouse_delivery(
 # DELIVERY
 # ============================================================
 
-def deliver_seed(
+def deliver_seeds(
     drone,
     home_station,
-    home_outpost_id,
-    item_id
+    home_outpost_id
 ):
 
-    loaded = cargo.count(
-        drone,
-        item_id
+    loaded_seeds = find_loaded_seeds(drone)
+
+    if not loaded_seeds:
+        return True
+
+    print(
+        "DELIVERING SEED TYPES:",
+        len(loaded_seeds)
     )
 
-    if loaded <= 0:
-        return True
+    for item_id, amount in loaded_seeds:
+
+        print(
+            "SEED CARGO:",
+            item_id,
+            amount
+        )
 
     if not navigation.travel_to_station(
         drone,
@@ -766,7 +918,6 @@ def deliver_seed(
 
     print("HOME STATION ARRIVED")
 
-    # Capture Warehouse stock before unloading.
     counts = get_home_warehouse_counts(
         home_outpost_id
     )
@@ -777,10 +928,14 @@ def deliver_seed(
 
         return False
 
-    previous_stock = counts.get(
-        item_id,
-        0
-    )
+    previous_stocks = {}
+
+    for item_id, amount in loaded_seeds:
+
+        previous_stocks[item_id] = counts.get(
+            item_id,
+            0
+        )
 
     drone.set_status(
         "Waiting for home Depot unload permission"
@@ -789,38 +944,28 @@ def deliver_seed(
     result = client.unload_with_permission(
         drone,
         home_station.id,
-        lambda: unload_seed(
-            drone,
-            item_id
-        ),
+        lambda: unload_all_seeds(drone),
         POLL_INTERVAL
     )
 
     if not result:
 
-        print(
-            "HOME SEED DELIVERY FAILED:",
-            item_id
-        )
+        print("HOME SEED DELIVERY FAILED")
 
         return False
 
-    print(
-        "HOME DEPOT UNLOAD COMPLETED:",
-        item_id,
-        loaded
-    )
+    print("HOME DEPOT UNLOAD COMPLETED")
 
-    # The Depot Controller automatically transfers
-    # its output to a Warehouse after the Drone departs.
-    if not wait_for_warehouse_delivery(
-        drone,
-        home_outpost_id,
-        item_id,
-        previous_stock,
-        loaded
-    ):
-        return False
+    for item_id, amount in loaded_seeds:
+
+        if not wait_for_warehouse_delivery(
+            drone,
+            home_outpost_id,
+            item_id,
+            previous_stocks[item_id],
+            amount
+        ):
+            return False
 
     return True
 
@@ -831,14 +976,13 @@ def deliver_seed(
 
 def run(drone):
 
-    print("=== SEED COURIER v1.3 ===")
+    print("=== SEED COURIER v1.6 ===")
 
     print("SOURCE:", SOURCE_OUTPOST_ID)
     print("THRESHOLD:", STOCK_THRESHOLD)
     print("REPLENISH:", REPLENISH_QUANTITY)
     print("SEED TYPES:", len(SEED_IDS))
 
-    # Resolve home dynamically.
     home_outpost = get_home_outpost_reference()
 
     if home_outpost is None:
@@ -849,7 +993,6 @@ def run(drone):
 
     home_outpost_id = home_outpost.id
 
-    # Resolve source Outpost.
     source_outpost = get_component(
         SOURCE_OUTPOST_ID
     )
@@ -863,7 +1006,6 @@ def run(drone):
 
         return
 
-    # Resolve Drone Stations.
     home_station = resolve_drone_station(
         home_outpost
     )
@@ -891,7 +1033,16 @@ def run(drone):
     print("SOURCE STATION:", source_station.id)
     print("SERVICE STATION:", service_station.id)
 
-    # Initial charging.
+    cargo_pod_count = get_cargo_pod_count(drone)
+
+    print("CARGO PODS:", cargo_pod_count)
+
+    if cargo_pod_count <= 0:
+
+        print("NO CARGO PODS INSTALLED")
+
+        return
+
     if not service.charge_at_station(
         drone,
         service_station,
@@ -907,34 +1058,20 @@ def run(drone):
     while True:
 
         # ----------------------------------
-        # Deliver any seed cargo already
-        # aboard the Drone before selecting
-        # another seed for replenishment.
+        # Deliver any existing seed cargo.
         # ----------------------------------
 
-        loaded_seed = find_loaded_seed(drone)
+        loaded_seeds = find_loaded_seeds(drone)
 
-        if loaded_seed is not None:
+        if loaded_seeds:
 
-            item_id, loaded = loaded_seed
-
-            print(
-                "EXISTING SEED CARGO FOUND:",
-                item_id,
-                loaded
-            )
-
-            if not deliver_seed(
+            if not deliver_seeds(
                 drone,
                 home_station,
-                home_outpost_id,
-                item_id
+                home_outpost_id
             ):
 
-                print(
-                    "EXISTING SEED DELIVERY FAILED:",
-                    item_id
-                )
+                print("EXISTING SEED DELIVERY FAILED")
 
                 return
 
@@ -949,12 +1086,6 @@ def run(drone):
                 print("POST-DELIVERY CHARGE FAILED")
 
                 return
-
-            print(
-                "EXISTING SEED DELIVERY COMPLETED:",
-                item_id,
-                loaded
-            )
 
             continue
 
@@ -996,8 +1127,7 @@ def run(drone):
         )
 
         # ----------------------------------
-        # Check all candidate seeds against
-        # one Source Warehouse snapshot.
+        # Check source Warehouse stock.
         # ----------------------------------
 
         source_counts = get_source_warehouse_counts(
@@ -1006,60 +1136,31 @@ def run(drone):
 
         if source_counts is None:
 
-            print(
-                "SOURCE STOCK UNKNOWN:",
-                "SEED SELECTION CANCELLED"
-            )
-
             sleep(POLL_INTERVAL)
 
             continue
 
-        selected = select_available_seed(
+        available_seeds = select_available_seeds(
             candidates,
             source_counts
         )
 
-        if selected is None:
-
-            print(
-                "NO SEED CAN BE SUPPLIED:",
-                "ALL CANDIDATES SKIPPED"
-            )
+        if available_seeds is None:
 
             sleep(POLL_INTERVAL)
 
             continue
 
-        current_stock, item_id = selected
+        if not available_seeds:
 
-        print(
-            "LOWEST AVAILABLE SEED:",
-            item_id,
-            current_stock
-        )
+            print("NO SEED CAN BE SUPPLIED")
 
-        # ----------------------------------
-        # Check cargo capacity.
-        # ----------------------------------
+            sleep(POLL_INTERVAL)
 
-        available_space = cargo.space_for(
-            drone,
-            item_id
-        )
-
-        if available_space < REPLENISH_QUANTITY:
-
-            print(
-                "INSUFFICIENT DRONE CARGO SPACE:",
-                item_id,
-                available_space
-            )
-
-            return
+            continue
 
         # ----------------------------------
-        # Charge before departure.
+        # Charge and travel to source.
         # ----------------------------------
 
         if not service.charge_at_station(
@@ -1074,12 +1175,8 @@ def run(drone):
 
             return
 
-        # ----------------------------------
-        # Travel to source Depot.
-        # ----------------------------------
-
         drone.set_status(
-            "Traveling to seed source: " + item_id
+            "Traveling to seed source"
         )
 
         if not navigation.travel_to_station(
@@ -1099,7 +1196,7 @@ def run(drone):
         print("SOURCE STATION ARRIVED")
 
         # ----------------------------------
-        # Recheck home Warehouse stock.
+        # Recheck home stock after arrival.
         # ----------------------------------
 
         counts = get_home_warehouse_counts(
@@ -1112,109 +1209,147 @@ def run(drone):
 
             return
 
-        current_stock = counts.get(
-            item_id,
-            0
-        )
+        # ----------------------------------
+        # Request and load each seed type
+        # completely before the next type.
+        # ----------------------------------
 
-        if current_stock >= STOCK_THRESHOLD:
+        for home_stock, item_id, source_stock in available_seeds:
 
-            print(
-                "SEED NO LONGER BELOW THRESHOLD:",
-                item_id,
-                current_stock
+            loaded_types = len(
+                find_loaded_seeds(drone)
             )
 
-            if not navigation.travel_to_station(
-                drone,
-                home_station.id,
-                THROTTLE,
-                POLL_INTERVAL
-            ):
+            if loaded_types >= cargo_pod_count:
 
-                print("RETURN HOME FAILED")
+                print(
+                    "ALL CARGO PODS ASSIGNED:",
+                    cargo_pod_count
+                )
+
+                break
+
+            if is_stalled(drone):
+
+                print(
+                    "SEED LOADING STOPPED:",
+                    drone.status()
+                )
 
                 return
 
-            continue
-
-        # ----------------------------------
-        # Request configured quantity from
-        # source Depot.
-        # ----------------------------------
-
-        supplied = request_seed(
-            drone,
-            source_station.id,
-            item_id,
-            REPLENISH_QUANTITY
-        )
-
-        if supplied <= 0:
-
-            print(
-                "NO SEED SUPPLIED:",
-                item_id
-            )
-
-            if not navigation.travel_to_station(
-                drone,
-                home_station.id,
-                THROTTLE,
-                POLL_INTERVAL
-            ):
-
-                print("RETURN HOME FAILED")
-
-                return
-
-            continue
-
-        # ----------------------------------
-        # Load supplied seeds.
-        # ----------------------------------
-
-        loaded = load_seed(
-            drone,
-            item_id,
-            supplied
-        )
-
-        if loaded <= 0:
-
-            print(
-                "SEED LOADING FAILED:",
-                item_id
-            )
-
-            return
-
-        if loaded != supplied:
-
-            print(
-                "PARTIAL SEED LOAD:",
+            current_stock = counts.get(
                 item_id,
-                "SUPPLIED:",
-                supplied,
-                "LOADED:",
-                loaded
+                0
+            )
+
+            if current_stock >= STOCK_THRESHOLD:
+
+                print(
+                    "SEED NO LONGER BELOW THRESHOLD:",
+                    item_id,
+                    current_stock
+                )
+
+                continue
+
+            total_cargo = cargo.total_count(drone)
+            max_capacity = cargo.capacity(drone)
+
+            remaining_capacity = max(
+                0,
+                max_capacity - total_cargo
+            )
+
+            item_capacity = cargo.space_for(
+                drone,
+                item_id
+            )
+
+            load_capacity = min(
+                remaining_capacity,
+                item_capacity
+            )
+
+            if load_capacity <= 0:
+
+                print(
+                    "NO CARGO SPACE FOR NEXT SEED:",
+                    item_id
+                )
+
+                break
+
+            request_quantity = min(
+                REPLENISH_QUANTITY,
+                source_stock,
+                load_capacity
+            )
+
+            if request_quantity <= 0:
+                continue
+
+            print(
+                "SEED LOAD PLAN:",
+                item_id,
+                "REQUEST:",
+                request_quantity,
+                "CARGO SPACE:",
+                load_capacity
+            )
+
+            loaded = request_and_load_seed(
+                drone,
+                source_station,
+                source_station.id,
+                item_id,
+                request_quantity
+            )
+
+            # Do not request another seed if this one
+            # was not actually loaded into Drone Cargo.
+            if loaded <= 0:
+
+                print(
+                    "SEED NOT LOADED - STOPPING NEXT REQUESTS:",
+                    item_id
+                )
+
+                break
+
+            print(
+                "SEED CARGO TOTAL:",
+                cargo.total_count(drone),
+                "/",
+                cargo.capacity(drone)
             )
 
         # ----------------------------------
-        # Deliver to home Depot.
+        # Deliver all loaded seeds together.
         # ----------------------------------
 
-        if not deliver_seed(
+        loaded_seeds = find_loaded_seeds(drone)
+
+        if not loaded_seeds:
+
+            print("NO SEEDS LOADED")
+
+            sleep(POLL_INTERVAL)
+
+            continue
+
+        print(
+            "SEED TYPES LOADED:",
+            len(loaded_seeds)
+        )
+
+        if not deliver_seeds(
             drone,
             home_station,
-            home_outpost_id,
-            item_id
+            home_outpost_id
         ):
 
-            print(
-                "SEED DELIVERY FAILED:",
-                item_id
-            )
+            print("SEED DELIVERY FAILED")
 
             return
 
@@ -1236,8 +1371,8 @@ def run(drone):
 
         print(
             "SEED COURIER CYCLE COMPLETED:",
-            item_id,
-            loaded
+            len(loaded_seeds),
+            "SEED TYPES"
         )
 
 
