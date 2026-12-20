@@ -604,6 +604,19 @@ def execute_transfer(
             destination_id=destination_id
         )
 
+    if (
+        destination_type == "dispenser"
+        and local_input_slot is None
+    ):
+
+        return make_result(
+            False,
+            "local_input_required",
+            "Dispenser transfer requires the local Dispenser InputSlot",
+            source_id=source_id,
+            destination_id=destination_id
+        )
+
     source_error, source_details = validate_source_adapter(
         source_adapter,
         source,
@@ -704,6 +717,18 @@ def execute_transfer(
             )
 
         elif destination_type == "waste_disposal":
+
+            transfer, connection = destination_adapter.transfer(
+                source,
+                destination,
+                destination_id,
+                item_id,
+                quantity,
+                properties,
+                local_input_slot=local_input_slot
+            )
+
+        elif destination_type == "dispenser":
 
             transfer, connection = destination_adapter.transfer(
                 source,

@@ -821,6 +821,123 @@ class WasteDisposalDestinationAdapter:
         )
 
 
+class DispenserDestinationAdapter:
+
+    name = "dispenser"
+
+    def supports(self, equipment):
+
+        return (
+            hasattr(equipment, "input")
+            and callable(getattr(equipment, "buffer", None))
+            and callable(getattr(equipment, "is_enabled", None))
+            and callable(getattr(equipment, "is_active", None))
+            and callable(getattr(equipment, "is_supplied", None))
+            and callable(getattr(equipment, "status", None))
+            and callable(getattr(equipment, "position", None))
+            and callable(getattr(equipment, "tier", None))
+        )
+
+    def count(self, equipment, item_id, properties=None):
+
+        return get_item_count(
+            equipment.input,
+            item_id,
+            properties
+        )
+
+    def validate(
+        self,
+        equipment,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        if item_id != "salt":
+
+            return False, "unsupported_dispenser_item", {
+                "item_id": item_id,
+                "required_item": "salt",
+            }
+
+        if properties is not None:
+
+            return False, "unsupported_destination_properties", {
+                "item_id": item_id,
+                "properties": properties,
+            }
+
+        try:
+
+            input_count = equipment.input.count()
+            input_capacity = equipment.input.capacity()
+
+        except Exception as error:
+
+            return False, "dispenser_input_read_error", {
+                "error": str(error),
+            }
+
+        if (
+            not isinstance(input_count, int)
+            or isinstance(input_count, bool)
+            or not isinstance(input_capacity, int)
+            or isinstance(input_capacity, bool)
+            or input_count < 0
+            or input_capacity < input_count
+        ):
+
+            return False, "invalid_input_buffer_state", {
+                "input_count": input_count,
+                "input_capacity": input_capacity,
+            }
+
+        available_space = input_capacity - input_count
+
+        if quantity > available_space:
+
+            return False, "destination_insufficient_space", {
+                "input_count": input_count,
+                "destination_capacity": input_capacity,
+                "destination_space": available_space,
+                "required": quantity,
+            }
+
+        return True, "ok", {
+            "destination_count": self.count(
+                equipment,
+                item_id,
+                None
+            ),
+            "input_count": input_count,
+            "destination_capacity": input_capacity,
+            "destination_space": available_space,
+        }
+
+    def transfer(
+        self,
+        source,
+        destination,
+        destination_id,
+        item_id,
+        quantity,
+        properties=None,
+        local_input_slot=None
+    ):
+
+        if local_input_slot is None:
+            return None, None
+
+        return transfer_input(
+            local_input_slot,
+            source.id,
+            item_id,
+            quantity,
+            properties
+        )
+
+
 class EssenceLiquifierDestinationAdapter:
 
     name = "essence_liquifier"
