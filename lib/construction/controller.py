@@ -1,5 +1,5 @@
 # ==========================================
-# CONSTRUCTION CONTROLLER v1.8
+# CONSTRUCTION CONTROLLER v1.9
 # Battery-aware construction with dynamic cargo return destinations
 # ==========================================
 
@@ -24,6 +24,8 @@ from .power import (
     recover_battery,
     travel_with_reserve,
 )
+
+from storage.core.query import get_outposts_snapshot
 
 from storage.integrations.pioneer import (
     preflight_pioneer_delivery,
@@ -155,7 +157,98 @@ def get_cargo_return_candidates(
     return [fallback_outpost_id]
 
 
-def return_cargo_to_base(pioneer, fallback_outpost_id):
+def get_warehouse_position(outpost_id, equipment_id):
+
+    try:
+
+        snapshot = get_outposts_snapshot([
+            outpost_id
+        ])
+
+    except Exception as error:
+
+        return None, (
+            "Warehouse position scan failed: "
+            + str(error)
+        )
+
+    if (
+        not isinstance(snapshot, dict)
+        or not snapshot.get("success")
+        or snapshot.get("errors")
+        or outpost_id not in snapshot.get(
+            "scanned_outposts",
+            []
+        )
+    ):
+
+        return None, "Warehouse position scan incomplete"
+
+    for equipment in snapshot.get("equipment", []):
+
+        if (
+            equipment.get("id") != equipment_id
+            or equipment.get("outpost_id") != outpost_id
+            or equipment.get("type") not in (
+                "warehouse",
+                "large_warehouse",
+            )
+        ):
+            continue
+
+        position = equipment.get("position")
+
+        if (
+            hasattr(position, "x")
+            and hasattr(position, "y")
+        ):
+
+            x = position.x
+            y = position.y
+
+        elif isinstance(position, dict):
+
+            x = position.get("x")
+            y = position.get("y")
+
+        elif isinstance(position, (list, tuple)) and len(position) >= 2:
+
+            x = position[0]
+            y = position[1]
+
+        else:
+
+            return None, (
+                "Warehouse position unavailable: "
+                + str(equipment_id)
+            )
+
+        if (
+            isinstance(x, bool)
+            or isinstance(y, bool)
+            or not isinstance(x, (int, float))
+            or not isinstance(y, (int, float))
+        ):
+
+            return None, (
+                "Invalid Warehouse position: "
+                + str(equipment_id)
+            )
+
+        return (x, y), None
+
+    return None, (
+        "Warehouse not found in inventory snapshot: "
+        + str(equipment_id)
+    )
+
+
+def return_cargo_to_base(
+    pioneer,
+    fallback_outpost_id,
+    base_x,
+    base_y
+):
 
     cargo, status = get_pioneer_cargo(
         pioneer
@@ -210,6 +303,7 @@ def return_cargo_to_base(pioneer, fallback_outpost_id):
         )
 
         selected_outpost_id = None
+        selected_equipment_id = None
 
         for candidate_outpost_id in candidates:
 
@@ -224,6 +318,10 @@ def return_cargo_to_base(pioneer, fallback_outpost_id):
             if preflight.get("success"):
 
                 selected_outpost_id = candidate_outpost_id
+                selected_equipment_id = preflight.get(
+                    "equipment_id"
+                )
+
                 break
 
             print(
@@ -244,6 +342,85 @@ def return_cargo_to_base(pioneer, fallback_outpost_id):
 
             return False
 
+        if not selected_equipment_id:
+
+            print(
+                "Cargo return failed: destination Warehouse ID unavailable",
+                item_id,
+                selected_outpost_id
+            )
+
+            return False
+
+        print(
+            "Cargo return Warehouse selected:",
+            selected_equipment_id
+        )
+
+        warehouse_position, error = get_warehouse_position(
+            selected_outpost_id,
+            selected_equipment_id
+        )
+
+        if error is not None:
+
+            print(
+                "Cargo return navigation failed:",
+                error
+            )
+
+            return False
+
+        warehouse_x, warehouse_y = warehouse_position
+
+        print(
+            "Traveling to destination Warehouse:",
+            selected_equipment_id,
+            warehouse_x,
+            warehouse_y
+        )
+
+        if not travel_with_reserve(
+            pioneer,
+            warehouse_x,
+            warehouse_y,
+            base_x,
+            base_y,
+            fallback_outpost_id
+        ):
+
+            print(
+                "Cargo return stopped: Warehouse navigation failed",
+                selected_equipment_id
+            )
+
+            return False
+
+        distance = pioneer.nav.get_distance_to(
+            warehouse_x,
+            warehouse_y
+        )
+
+        if distance > 2:
+
+            print(
+                "Cargo return stopped: Warehouse not reached",
+                selected_equipment_id,
+                "DISTANCE:",
+                round(distance, 2)
+            )
+
+            return False
+
+        stop(pioneer)
+
+        print(
+            "Warehouse service area reached:",
+            selected_equipment_id,
+            "DISTANCE:",
+            round(distance, 2)
+        )
+
         result = execute_pioneer_delivery(
             selected_outpost_id,
             item_id,
@@ -258,8 +435,20 @@ def return_cargo_to_base(pioneer, fallback_outpost_id):
                 "Cargo return transfer failed:",
                 item_id,
                 selected_outpost_id,
+                "STATUS:",
                 result.get("status"),
-                result.get("message")
+                "MESSAGE:",
+                result.get("message"),
+                "TRANSFER STATUS:",
+                result.get("transfer_status"),
+                "TRANSFER MESSAGE:",
+                result.get("transfer_message"),
+                "MOVED:",
+                result.get("moved"),
+                "REQUESTED:",
+                result.get("requested"),
+                "TRANSFER ERROR:",
+                result.get("transfer_error")
             )
 
             return False
@@ -273,6 +462,20 @@ def return_cargo_to_base(pioneer, fallback_outpost_id):
             "EQUIPMENT:",
             result.get("equipment_id")
         )
+
+        print("Returning to base after cargo delivery")
+
+        if not return_to_base(
+            pioneer,
+            base_x,
+            base_y
+        ):
+
+            print(
+                "Cargo return stopped: failed to return to base"
+            )
+
+            return False
 
     remaining, status = get_pioneer_cargo(
         pioneer
@@ -335,7 +538,7 @@ def run(
     excluded_blueprint_ids=None
 ):
 
-    print("=== CONSTRUCTION CONTROLLER V1.8 ===")
+    print("=== CONSTRUCTION CONTROLLER V1.9 ===")
     print("Pioneer:", pioneer.id)
     print("Outpost:", outpost_id)
 
@@ -400,7 +603,9 @@ def run(
 
     if not return_cargo_to_base(
         pioneer,
-        outpost_id
+        outpost_id,
+        base_x,
+        base_y
     ):
 
         print("Construction aborted: existing cargo could not be returned")
@@ -790,7 +995,9 @@ def run(
 
     if not return_cargo_to_base(
         pioneer,
-        outpost_id
+        outpost_id,
+        base_x,
+        base_y
     ):
 
         print("Construction completed, but cargo return failed")
