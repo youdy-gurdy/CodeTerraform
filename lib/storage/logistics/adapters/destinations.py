@@ -1319,6 +1319,106 @@ class SeedMakerDestinationAdapter:
         }
 
 
+class BioLabDestinationAdapter:
+
+    name = "bio_lab"
+
+    def supports(self, equipment):
+
+        return (
+            hasattr(equipment, "input")
+            and hasattr(equipment, "specimen")
+            and hasattr(equipment, "loaded_reagents")
+            and callable(getattr(equipment, "take_from", None))
+            and callable(getattr(equipment, "analyze", None))
+            and callable(getattr(equipment, "load", None))
+            and callable(getattr(equipment, "extract", None))
+        )
+
+    def count(self, equipment, item_id, properties=None):
+
+        return get_item_count(
+            equipment.input,
+            item_id,
+            properties
+        )
+
+    def validate(
+        self,
+        equipment,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        try:
+
+            input_count = equipment.input.count()
+            input_capacity = equipment.input.capacity()
+            input_stacks = equipment.input.stacks()
+
+        except Exception as error:
+
+            return False, "bio_lab_input_read_error", {
+                "error": str(error),
+                "item_id": item_id,
+                "properties": properties,
+            }
+
+        if (
+            not isinstance(input_count, int)
+            or isinstance(input_count, bool)
+            or not isinstance(input_capacity, int)
+            or isinstance(input_capacity, bool)
+            or input_count < 0
+            or input_capacity < input_count
+        ):
+
+            return False, "invalid_input_buffer_state", {
+                "input_count": input_count,
+                "input_capacity": input_capacity,
+            }
+
+        available_space = input_capacity - input_count
+
+        destination_count = self.count(
+            equipment,
+            item_id,
+            properties
+        )
+
+        if available_space < quantity:
+
+            return False, "destination_insufficient_space", {
+                "destination_count": destination_count,
+                "input_count": input_count,
+                "destination_capacity": input_capacity,
+                "destination_space": available_space,
+                "required": quantity,
+                "properties": properties,
+            }
+
+        for stack in input_stacks:
+
+            if stack.count <= 0:
+                continue
+
+            if stack.id != item_id:
+
+                return False, "material_mismatch", {
+                    "existing_item": stack.id,
+                    "requested_item": item_id,
+                }
+
+        return True, "ok", {
+            "destination_count": destination_count,
+            "input_count": input_count,
+            "destination_capacity": input_capacity,
+            "destination_space": available_space,
+            "properties": properties,
+        }
+
+
 class BioExchangeDestinationAdapter:
 
     name = "bio_exchange"
