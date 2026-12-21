@@ -28,6 +28,7 @@ from .destinations import (
     FabricatorDestinationAdapter,
     InventoryDestinationAdapter,
     DroneStationDestinationAdapter,
+    BioExchangeDestinationAdapter,
     WarehouseDestinationAdapter,
 )
 
@@ -69,6 +70,7 @@ DESTINATION_ADAPTERS = [
     FabricatorDestinationAdapter(),
     InventoryDestinationAdapter(),
     DroneStationDestinationAdapter(),
+    BioExchangeDestinationAdapter(),
     WarehouseDestinationAdapter(),
 ]
 

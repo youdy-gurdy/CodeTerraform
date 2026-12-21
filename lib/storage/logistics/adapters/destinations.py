@@ -1317,3 +1317,163 @@ class SeedMakerDestinationAdapter:
             "destination_space": available_space,
             "existing_types": existing_types,
         }
+
+
+class BioExchangeDestinationAdapter:
+
+    name = "bio_exchange"
+
+    def supports(self, equipment):
+
+        return (
+            hasattr(equipment, "input")
+            and callable(getattr(equipment, "orders", None))
+            and callable(getattr(equipment, "active_order", None))
+            and callable(getattr(equipment, "set_order", None))
+            and callable(getattr(equipment, "matches_order", None))
+            and callable(getattr(equipment, "deliver", None))
+        )
+
+    def count(self, equipment, item_id, properties=None):
+
+        return get_item_count(
+            equipment.input,
+            item_id,
+            properties
+        )
+
+    def validate(
+        self,
+        equipment,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        order = equipment.active_order()
+
+        if order is None:
+
+            return False, "no_active_bio_order", {}
+
+        required = get_value(order, "requires", {}) or {}
+        delivered = get_value(order, "delivered", {}) or {}
+        in_transit = get_value(order, "in_transit", {}) or {}
+
+        required_count = required.get(item_id, 0)
+        delivered_count = delivered.get(item_id, 0)
+        in_transit_count = in_transit.get(item_id, 0)
+
+        remaining = max(
+            0,
+            required_count - delivered_count - in_transit_count
+        )
+
+        if required_count <= 0:
+
+            return False, "fragment_not_required", {
+                "order_id": get_value(order, "id"),
+                "item_id": item_id,
+            }
+
+        if remaining <= 0:
+
+            return False, "bio_order_fragment_fulfilled", {
+                "order_id": get_value(order, "id"),
+                "item_id": item_id,
+                "required": required_count,
+                "delivered": delivered_count,
+                "in_transit": in_transit_count,
+            }
+
+        if quantity > remaining:
+
+            return False, "quantity_exceeds_bio_order", {
+                "order_id": get_value(order, "id"),
+                "item_id": item_id,
+                "remaining": remaining,
+                "requested": quantity,
+            }
+
+        try:
+
+            input_count = equipment.input.count()
+            input_capacity = equipment.input.capacity()
+            input_stacks = equipment.input.stacks()
+
+        except Exception as error:
+
+            return False, "bio_exchange_input_read_error", {
+                "error": str(error),
+                "order_id": get_value(order, "id"),
+            }
+
+        if (
+            not isinstance(input_count, int)
+            or isinstance(input_count, bool)
+            or not isinstance(input_capacity, int)
+            or isinstance(input_capacity, bool)
+            or input_count < 0
+            or input_capacity < input_count
+        ):
+
+            return False, "invalid_bio_exchange_input_state", {
+                "input_count": input_count,
+                "input_capacity": input_capacity,
+            }
+
+        available_space = input_capacity - input_count
+
+        if quantity > available_space:
+
+            return False, "destination_insufficient_space", {
+                "input_count": input_count,
+                "destination_capacity": input_capacity,
+                "destination_space": available_space,
+                "required": quantity,
+            }
+
+        for stack in input_stacks:
+
+            if stack.count <= 0:
+                continue
+
+            if stack.id != item_id:
+
+                return False, "bio_exchange_input_item_mismatch", {
+                    "existing_item": stack.id,
+                    "requested_item": item_id,
+                }
+
+            if not equipment.matches_order(
+                stack.id,
+                stack.properties
+            ):
+
+                return False, "bio_exchange_input_variant_mismatch", {
+                    "existing_item": stack.id,
+                    "existing_properties": stack.properties,
+                }
+
+        if not equipment.matches_order(
+            item_id,
+            properties
+        ):
+
+            return False, "sample_does_not_match_order", {
+                "order_id": get_value(order, "id"),
+                "item_id": item_id,
+                "properties": properties,
+            }
+
+        return True, "ok", {
+            "order_id": get_value(order, "id"),
+            "required": required_count,
+            "delivered": delivered_count,
+            "in_transit": in_transit_count,
+            "remaining": remaining,
+            "input_count": input_count,
+            "destination_capacity": input_capacity,
+            "destination_space": available_space,
+            "properties": properties,
+        }
