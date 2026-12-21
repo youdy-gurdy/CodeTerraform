@@ -1,7 +1,10 @@
 # ==========================================
-# MINING OPERATIONS v1.1
+# MINING OPERATIONS v1.2
 # Resource extraction with drill-specific power estimates
 # ==========================================
+
+from transport.pioneer.navigation import get_drive_energy_multiplier
+
 
 BATTERY_MARGIN = 20  # Wh
 
@@ -91,6 +94,10 @@ def mine_resources(pioneer, base_x, base_y, item_id=None):
     print("Drill power:", get_drill_power_w(drill), "W")
     print("Drill speed multiplier:", drill.speed_multiplier())
 
+    drive_multiplier = get_drive_energy_multiplier(pioneer)
+
+    print("Drive energy multiplier:", drive_multiplier)
+
     if item_id is not None:
         print("Mining resource:", item_id)
     else:
@@ -116,7 +123,11 @@ def mine_resources(pioneer, base_x, base_y, item_id=None):
             base_y
         )
 
-        return_energy = return_distance * DRIVE_WH_PER_METER
+        return_energy = (
+            return_distance
+            * DRIVE_WH_PER_METER
+            * drive_multiplier
+        )
 
         required_energy = (
             return_energy

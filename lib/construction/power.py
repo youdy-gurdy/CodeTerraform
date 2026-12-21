@@ -1,9 +1,10 @@
 # ==========================================
-# CONSTRUCTION POWER v1.3
+# CONSTRUCTION POWER v1.4
 # Battery-aware route planning and recovery
 # ==========================================
 
 from transport.pioneer.power import swap_batteries
+from transport.pioneer.navigation import get_drive_energy_multiplier
 
 from .navigation import (
     travel_to_location,
@@ -16,10 +17,14 @@ BATTERY_MARGIN = 20
 MAX_TRAVEL_ATTEMPTS = 2
 
 
-def get_required_energy(distance):
+def get_required_energy(distance, pioneer):
+
+    multiplier = get_drive_energy_multiplier(pioneer)
 
     return (
-        distance * DRIVE_WH_PER_METER
+        distance
+        * DRIVE_WH_PER_METER
+        * multiplier
         + BATTERY_MARGIN
     )
 
@@ -31,7 +36,10 @@ def get_return_energy(pioneer, base_x, base_y):
         base_y
     )
 
-    return get_required_energy(return_distance)
+    return get_required_energy(
+        return_distance,
+        pioneer
+    )
 
 
 def get_distance(x1, y1, x2, y2):
@@ -151,7 +159,8 @@ def can_complete_next_leg(
     )
 
     required_energy = get_required_energy(
-        required_distance
+        required_distance,
+        pioneer
     )
 
     current_wh = pioneer.battery.wh()
@@ -193,7 +202,8 @@ def recover_battery(
     current_wh = pioneer.battery.wh()
 
     return_energy = get_required_energy(
-        return_distance
+        return_distance,
+        pioneer
     )
 
     if current_wh < return_energy:
@@ -243,6 +253,13 @@ def travel_with_reserve(
     remaining_stops=None
 ):
 
+    multiplier = get_drive_energy_multiplier(pioneer)
+
+    print(
+        "Drive energy multiplier:",
+        multiplier
+    )
+
     route_distance = estimate_remaining_route(
         pioneer,
         target_x,
@@ -258,7 +275,8 @@ def travel_with_reserve(
         return False
 
     route_energy = get_required_energy(
-        route_distance
+        route_distance,
+        pioneer
     )
 
     print(

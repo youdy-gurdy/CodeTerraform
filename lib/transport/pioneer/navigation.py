@@ -1,11 +1,30 @@
 # ==========================================
-# PIONEER NAVIGATION v1.1
+# PIONEER NAVIGATION v1.2
 # Pioneer navigation and base return
 # ==========================================
 
 THROTTLE = 0.5
 ARRIVAL_DISTANCE = 2
 POLL_INTERVAL = 5
+
+STANDARD_NAV_MODULE = "nav_module"
+SPORT_NAV_MODULE = "nav_module_sport"
+
+STANDARD_DRIVE_ENERGY_MULTIPLIER = 1.0
+SPORT_DRIVE_ENERGY_MULTIPLIER = 1.3
+
+
+def get_drive_energy_multiplier(pioneer):
+
+    modules = pioneer.modules()
+
+    for slot in modules:
+
+        if slot.module_id == SPORT_NAV_MODULE:
+
+            return SPORT_DRIVE_ENERGY_MULTIPLIER
+
+    return STANDARD_DRIVE_ENERGY_MULTIPLIER
 
 
 def travel_to(
