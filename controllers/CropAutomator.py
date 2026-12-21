@@ -2,7 +2,6 @@
 # CROP AUTOMATOR CONTROLLER v1.0
 #
 # DESIGN:
-# - Configure crop layout and growth materials.
 # - Initialize the shared cultivation controller.
 # - Delegate crop management to lib/cultivation/.
 # ============================================================
@@ -11,14 +10,14 @@
 # Crop Layout (8 Rows × 24 Columns)
 #
 #    01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24
-# A   J  J  B  A  A  P  A  A  V  O  P  H  .  O  P  H  P  O  .  D  .  O  P  H
-# B   J  J  A  P  A  A  I  P  O  Q  O  P  O  Q  O  .  O  Q  O  P  O  Q  O  V
-# C   E  E  V  A  F  C  Q  O  .  O  V  O  .  O  V  O  P  O  V  O  .  O  .  H
-# D   E  E  A  A  P  A  I  V  O  P  O  Q  O  P  O  Q  O  .  O  Q  O  P  O  P
-# E   A  A  P  A  A  A  P  O  Q  O  .  O  X  O  .  O  P  O  P  O  .  O  Q  O
-# F   P  A  A  G  A  V  O  .  O  P  O  P  O  Q  O  .  O  Q  O  P  O  P  O  .
-# G   H  P  A  A  P  O  Q  O  .  O  Q  O  .  O  P  H  .  O  V  O  Q  O  V  H
-# H   V  M  U  L  N  U  O  P  H  V  O  P  H  V  H  .  H  P  H  .  O  P  H  P
+# A   J  J  A  P  A  A  A  P  A  E  E  A  A  P  A  A  .  O  P  H  .  O  P  H
+# B   J  J  F  I  A  P  A  A  A  E  E  P  A  A  A  P  O  Q  O  .  O  Q  O  .
+# C   V  A  C  Q  V  O  V  A  P  A  V  O  .  A  V  O  .  O  V  O  P  O  V  H
+# D   D  P  I  K  K  Q  O  .  O  .  O  Q  O  P  O  Q  O  P  O  Q  O  .  O  P
+# E   .  O  Q  K  K  I  P  O  Q  O  P  O  X  O  .  O  .  O  P  O  P  O  Q  O
+# F   H  P  I  I  Q  I  A  P  O  V  O  V  O  Q  O  P  O  Q  O  .  O  V  O  .
+# G   V  A  A  P  O  P  A  A  U  O  Q  O  P  O  P  A  V  O  .  O  Q  O  P  A
+# H   H  P  A  A  V  M  U  N  L  P  O  .  H  .  A  G  A  P  H  P  O  .  A  B
 #
 # Legend:
 #   A : Sunpetal
@@ -66,44 +65,53 @@ from cultivation.controller import CropAutomatorController
 
 PLANT_LAYOUT = {
     # A
-    "A1": "J", "A2": "J", "A3": "B", "A4": "A", "A5": "A",
-    "A7": "A", "A8": "A", "A10": "O", "A12": "H", "A14": "O",
-    "A16": "H", "A18": "O", "A20": "D", "A22": "O", "A24": "H",
+    "A1": "J", "A2": "J", "A3": "A", "A5": "A",
+    "A6": "A", "A7": "A", "A9": "A", "A10": "E",
+    "A11": "E", "A12": "A", "A13": "A", "A15": "A",
+    "A16": "A", "A18": "O", "A20": "H", "A22": "O",
+    "A24": "H",
 
     # B
-    "B1": "J", "B2": "J", "B3": "A", "B5": "A", "B6": "A",
-    "B7": "I", "B9": "O", "B11": "O", "B13": "O", "B15": "O",
-    "B17": "O", "B19": "O", "B21": "O", "B23": "O",
+    "B1": "J", "B2": "J", "B3": "F", "B4": "I",
+    "B5": "A", "B7": "A", "B8": "A", "B9": "A",
+    "B10": "E", "B11": "E", "B13": "A", "B14": "A",
+    "B15": "A", "B17": "O", "B19": "O", "B21": "O",
+    "B23": "O",
 
     # C
-    "C1": "E", "C2": "E", "C4": "A", "C5": "F", "C6": "C",
-    "C8": "O", "C10": "O", "C12": "O", "C14": "O", "C16": "O",
+    "C2": "A", "C3": "C", "C6": "O", "C8": "A",
+    "C10": "A", "C12": "O", "C14": "A", "C16": "O",
     "C18": "O", "C20": "O", "C22": "O", "C24": "H",
 
     # D
-    "D1": "E", "D2": "E", "D3": "A", "D4": "A", "D6": "A",
-    "D7": "I", "D9": "O", "D11": "O", "D13": "O", "D15": "O",
-    "D17": "O", "D19": "O", "D21": "O", "D23": "O",
+    "D1": "D", "D3": "I", "D4": "K", "D5": "K",
+    "D7": "O", "D9": "O", "D11": "O", "D13": "O",
+    "D15": "O", "D17": "O", "D19": "O", "D21": "O",
+    "D23": "O",
 
     # E
-    "E1": "A", "E2": "A", "E4": "A", "E5": "A", "E6": "A",
-    "E8": "O", "E10": "O", "E12": "O", "E14": "O", "E16": "O",
-    "E18": "O", "E20": "O", "E22": "O", "E24": "O",
+    "E2": "O", "E4": "K", "E5": "K", "E6": "I",
+    "E8": "O", "E10": "O", "E12": "O", "E14": "O",
+    "E16": "O", "E18": "O", "E20": "O", "E22": "O",
+    "E24": "O",
 
     # F
-    "F2": "A", "F3": "A", "F4": "G", "F5": "A", "F7": "O",
-    "F9": "O", "F11": "O", "F13": "O", "F15": "O", "F17": "O",
-    "F19": "O", "F21": "O", "F23": "O",
+    "F1": "H", "F3": "I", "F4": "I", "F6": "I",
+    "F7": "A", "F9": "O", "F11": "O", "F13": "O",
+    "F15": "O", "F17": "O", "F19": "O", "F21": "O",
+    "F23": "O",
 
     # G
-    "G1": "H", "G3": "A", "G4": "A", "G6": "O", "G8": "O",
-    "G10": "O", "G12": "O", "G14": "O", "G16": "H", "G18": "O",
-    "G20": "O", "G22": "O", "G24": "H",
+    "G2": "A", "G3": "A", "G5": "O", "G7": "A",
+    "G8": "A", "G10": "O", "G12": "O", "G14": "O",
+    "G16": "A", "G18": "O", "G20": "O", "G22": "O",
+    "G24": "A",
 
     # H
-    "H2": "M", "H4": "L", "H5": "N", "H7": "O", "H9": "H",
-    "H11": "O", "H13": "H", "H15": "H", "H17": "H", "H19": "H",
-    "H21": "O", "H23": "H",
+    "H1": "H", "H3": "A", "H4": "A", "H6": "M",
+    "H8": "N", "H9": "L", "H11": "O", "H13": "H",
+    "H15": "A", "H16": "G", "H17": "A", "H19": "H",
+    "H21": "O", "H23": "A", "H24": "B",
 }
 
 
