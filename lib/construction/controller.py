@@ -1,6 +1,6 @@
 # ==========================================
-# CONSTRUCTION CONTROLLER v1.7
-# Battery-aware construction with scoped material sources
+# CONSTRUCTION CONTROLLER v1.8
+# Battery-aware construction with dynamic cargo return destinations
 # ==========================================
 
 from .planner import (
@@ -26,7 +26,8 @@ from .power import (
 )
 
 from storage.integrations.pioneer import (
-    deliver_cargo,
+    preflight_pioneer_delivery,
+    execute_pioneer_delivery,
     get_pioneer_cargo,
 )
 
@@ -50,22 +51,228 @@ def validate_material_source_outpost_ids(outpost_ids):
     return list(dict.fromkeys(outpost_ids))
 
 
-def return_cargo_to_base(pioneer, outpost_id):
+def get_factory_item_map():
 
-    result = deliver_cargo(
-        outpost_id,
-        pioneer_id=pioneer.id
+    notebook = get_component("notebook")
+
+    if notebook is None:
+        return None, "Data Archive unavailable"
+
+    try:
+        config = notebook.get(
+            "production.factories",
+            {}
+        )
+    except Exception as error:
+        return None, "Factory configuration read failed: " + str(error)
+
+    if not isinstance(config, dict) or not config:
+        return None, "Invalid production.factories configuration"
+
+    item_factories = {}
+
+    for factory_key, factory in config.items():
+
+        if not isinstance(factory, dict):
+            continue
+
+        factory_outpost_id = factory.get("outpost_id")
+
+        if (
+            not isinstance(factory_outpost_id, str)
+            or not factory_outpost_id.strip()
+        ):
+            continue
+
+        smelter_items = factory.get("smelter_items", [])
+        fabricator_items = factory.get("fabricator_items", {})
+
+        if not isinstance(smelter_items, list):
+            return None, (
+                "Invalid smelter_items in factory: "
+                + str(factory_key)
+            )
+
+        if not isinstance(fabricator_items, dict):
+            return None, (
+                "Invalid fabricator_items in factory: "
+                + str(factory_key)
+            )
+
+        registered_items = list(smelter_items)
+
+        for group_name in (
+            "bulk",
+            "stock",
+            "on_demand",
+        ):
+
+            items = fabricator_items.get(group_name, [])
+
+            if not isinstance(items, list):
+                return None, (
+                    "Invalid fabricator_items."
+                    + group_name
+                    + " in factory: "
+                    + str(factory_key)
+                )
+
+            registered_items.extend(items)
+
+        for item_id in registered_items:
+
+            if not isinstance(item_id, str) or not item_id:
+                return None, (
+                    "Invalid production item in factory: "
+                    + str(factory_key)
+                )
+
+            destinations = item_factories.setdefault(
+                item_id,
+                []
+            )
+
+            if factory_outpost_id not in destinations:
+                destinations.append(factory_outpost_id)
+
+    return item_factories, None
+
+
+def get_cargo_return_candidates(
+    item_id,
+    fallback_outpost_id,
+    item_factories
+):
+
+    configured_outposts = item_factories.get(
+        item_id,
+        []
     )
 
-    if not result.get("success"):
+    if configured_outposts:
+        return configured_outposts
+
+    return [fallback_outpost_id]
+
+
+def return_cargo_to_base(pioneer, fallback_outpost_id):
+
+    cargo, status = get_pioneer_cargo(
+        pioneer
+    )
+
+    if status != "ok":
 
         print(
-            "Cargo return failed:",
-            result.get("status"),
-            result.get("message")
+            "Cargo inspection failed:",
+            status
         )
 
         return False
+
+    if not cargo:
+        print("Cargo is empty")
+        return True
+
+    item_factories, error = get_factory_item_map()
+
+    if error is not None:
+
+        print(
+            "Cargo return routing failed:",
+            error
+        )
+
+        return False
+
+    print(
+        "Cargo return routing loaded:",
+        len(item_factories),
+        "registered items"
+    )
+
+    for variant in cargo:
+
+        item_id = variant["item_id"]
+        properties = variant["properties"]
+        quantity = variant["quantity"]
+
+        candidates = get_cargo_return_candidates(
+            item_id,
+            fallback_outpost_id,
+            item_factories
+        )
+
+        print(
+            "Cargo return target candidates:",
+            item_id,
+            candidates
+        )
+
+        selected_outpost_id = None
+
+        for candidate_outpost_id in candidates:
+
+            preflight = preflight_pioneer_delivery(
+                candidate_outpost_id,
+                item_id,
+                quantity,
+                pioneer_id=pioneer.id,
+                properties=properties
+            )
+
+            if preflight.get("success"):
+
+                selected_outpost_id = candidate_outpost_id
+                break
+
+            print(
+                "Cargo return destination unavailable:",
+                item_id,
+                candidate_outpost_id,
+                preflight.get("status"),
+                preflight.get("message")
+            )
+
+        if selected_outpost_id is None:
+
+            print(
+                "Cargo return failed: no configured destination has capacity",
+                item_id,
+                quantity
+            )
+
+            return False
+
+        result = execute_pioneer_delivery(
+            selected_outpost_id,
+            item_id,
+            quantity,
+            pioneer_id=pioneer.id,
+            properties=properties
+        )
+
+        if not result.get("success"):
+
+            print(
+                "Cargo return transfer failed:",
+                item_id,
+                selected_outpost_id,
+                result.get("status"),
+                result.get("message")
+            )
+
+            return False
+
+        print(
+            "Cargo returned:",
+            item_id,
+            quantity,
+            "OUTPOST:",
+            selected_outpost_id,
+            "EQUIPMENT:",
+            result.get("equipment_id")
+        )
 
     remaining, status = get_pioneer_cargo(
         pioneer
@@ -73,7 +280,11 @@ def return_cargo_to_base(pioneer, outpost_id):
 
     if status != "ok":
 
-        print("Cargo return verification failed:", status)
+        print(
+            "Cargo return verification failed:",
+            status
+        )
+
         return False
 
     if remaining:
@@ -85,7 +296,7 @@ def return_cargo_to_base(pioneer, outpost_id):
 
         return False
 
-    print("Cargo returned to base:", result.get("status"))
+    print("Cargo return completed")
 
     return True
 
@@ -124,7 +335,7 @@ def run(
     excluded_blueprint_ids=None
 ):
 
-    print("=== CONSTRUCTION CONTROLLER V1.7 ===")
+    print("=== CONSTRUCTION CONTROLLER V1.8 ===")
     print("Pioneer:", pioneer.id)
     print("Outpost:", outpost_id)
 
