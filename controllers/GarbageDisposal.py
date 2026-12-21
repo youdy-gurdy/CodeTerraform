@@ -1,10 +1,11 @@
 # ==========================================
-# GARBAGE DISPOSAL CONTROLLER v1.0
+# GARBAGE DISPOSAL CONTROLLER v1.1
 #
 # DESIGN:
-# - Control the local Waste Disposal Unit.
+# - Recover remaining input items on startup.
 # - Execute transfers through the local InputSlot.
-# - Report command results and disable safely on exit.
+# - Report command results through Signal Bus.
+# - Process normal disposal commands.
 # ==========================================
 
 from storage.logistics.transfer import execute_transfer
@@ -14,6 +15,9 @@ COMMAND_CHANNEL_PREFIX = "waste.command."
 RESULT_CHANNEL_PREFIX = "waste.result."
 
 POLL_INTERVAL = 1
+
+RECOVERY_POLL_INTERVAL = 2
+RECOVERY_TIMEOUT = 300
 
 
 comms = get_component("comms")
@@ -67,6 +71,139 @@ def send_result(response):
             get_value(result, "message", "")
         )
 
+
+# ==========================================
+# INPUT BUFFER
+# ==========================================
+
+def get_input_buffer_count():
+
+    total = 0
+
+    for stack in self.input.stacks():
+
+        if stack.count > 0:
+            total += stack.count
+
+    return total
+
+
+# ==========================================
+# STARTUP RECOVERY
+# ==========================================
+
+def recover_input_buffer():
+
+    buffer_count = get_input_buffer_count()
+
+    if buffer_count <= 0:
+
+        print(
+            "GARBAGE DISPOSAL STARTUP: INPUT BUFFER EMPTY"
+        )
+
+        return
+
+    print(
+        "GARBAGE DISPOSAL STARTUP RECOVERY:",
+        "BUFFER:",
+        buffer_count
+    )
+
+    if self.mode() != "items":
+
+        self.set_mode("items")
+
+    if self.mode() != "items":
+
+        raise RuntimeError(
+            "STARTUP_RECOVERY_MODE_FAILED: "
+            + str(self.mode())
+        )
+
+    if not self.is_enabled():
+
+        result = self.set_enabled(True)
+
+        if get_value(result, "status") != "ok":
+            raise RuntimeError(
+                "STARTUP_RECOVERY_ENABLE_FAILED: "
+                + str(get_value(result, "message", ""))
+            )
+
+    if not self.is_enabled():
+
+        raise RuntimeError(
+            "STARTUP_RECOVERY_ENABLE_NOT_VERIFIED"
+        )
+
+    elapsed = 0
+
+    while True:
+
+        buffer_count = get_input_buffer_count()
+        status = self.status()
+
+        if status == "no_power":
+
+            raise RuntimeError(
+                "STARTUP_RECOVERY_NO_POWER"
+            )
+
+        if status == "disabled":
+
+            raise RuntimeError(
+                "STARTUP_RECOVERY_UNIT_DISABLED"
+            )
+
+        if status not in ("idle", "processing"):
+
+            raise RuntimeError(
+                "STARTUP_RECOVERY_UNKNOWN_STATUS: "
+                + str(status)
+            )
+
+        if buffer_count <= 0 and status == "idle":
+
+            print(
+                "GARBAGE DISPOSAL STARTUP RECOVERY COMPLETED"
+            )
+
+            break
+
+        if elapsed >= RECOVERY_TIMEOUT:
+
+            raise RuntimeError(
+                "STARTUP_RECOVERY_TIMEOUT: "
+                + str(buffer_count)
+                + " STATUS: "
+                + str(status)
+            )
+
+        sleep(RECOVERY_POLL_INTERVAL)
+        elapsed += RECOVERY_POLL_INTERVAL
+
+    if self.is_enabled():
+
+        result = self.set_enabled(False)
+
+        if get_value(result, "status") != "ok":
+
+            raise RuntimeError(
+                "STARTUP_RECOVERY_DISABLE_FAILED: "
+                + str(get_value(result, "message", ""))
+            )
+
+    if self.is_enabled():
+
+        raise RuntimeError(
+            "STARTUP_RECOVERY_DISABLE_NOT_VERIFIED"
+        )
+
+
+# ==========================================
+# COMMANDS
+# ==========================================
 
 def handle_start(command):
 
@@ -258,6 +395,10 @@ def handle_stop(command):
     )
 
 
+# ==========================================
+# COMMAND PROCESSING
+# ==========================================
+
 def process_command(command):
 
     if not isinstance(command, dict):
@@ -313,12 +454,20 @@ def process_command(command):
     )
 
 
+# ==========================================
+# MAIN
+# ==========================================
+
 def main():
 
     print(
         "GARBAGE DISPOSAL CONTROLLER STARTED:",
         self.id
     )
+
+    # Recover items left in the input buffer
+    # before accepting new commands.
+    recover_input_buffer()
 
     try:
 
@@ -358,7 +507,10 @@ def main():
     finally:
 
         if self.is_enabled():
-            self.set_enabled(False)
+
+            # Do not interrupt an active disposal process.
+            if self.status() != "processing":
+                self.set_enabled(False)
 
         print(
             "GARBAGE DISPOSAL CONTROLLER STOPPED:",
