@@ -1,8 +1,9 @@
 # ==========================================
-# MANUAL WASTE ORDER v1.0
+# MANUAL WASTE ORDER v1.1
 #
 # DESIGN:
 # - Execute one manually configured disposal order.
+# - Support a fixed quantity or all available items.
 # - Detect the local Waste Disposal Unit automatically.
 # - Send commands through Signal Bus.
 # - Transfer items through Storage Manager.
@@ -20,7 +21,7 @@ from storage.core.query import get_outposts_snapshot
 OUTPOST_ID = "outpost_home"
 
 ITEM_ID = "salt"
-QUANTITY = 200
+QUANTITY = "ALL"
 
 WASTE_ITEM_CAPACITY = 200
 
@@ -344,14 +345,6 @@ def get_source_storage():
             "WASTE_SOURCE_ID_MISSING"
         )
 
-    if matches[0]["count"] < QUANTITY:
-        raise RuntimeError(
-            "WASTE_INSUFFICIENT_STOCK: "
-            + str(matches[0]["count"])
-            + " REQUIRED: "
-            + str(QUANTITY)
-        )
-
     return matches[0]
 
 
@@ -513,9 +506,12 @@ def validate_configuration():
         raise RuntimeError("INVALID_ITEM_ID")
 
     if (
-        not isinstance(QUANTITY, int)
-        or isinstance(QUANTITY, bool)
-        or QUANTITY <= 0
+        QUANTITY != "ALL"
+        and (
+            not isinstance(QUANTITY, int)
+            or isinstance(QUANTITY, bool)
+            or QUANTITY <= 0
+        )
     ):
         raise RuntimeError("INVALID_QUANTITY")
 
@@ -534,7 +530,7 @@ def run_order():
     validate_configuration()
 
     print(
-        "=== MANUAL WASTE ORDER v1.0 ===",
+        "=== MANUAL WASTE ORDER v1.1 ===",
         "OUTPOST:",
         OUTPOST_ID,
         "ITEM:",
@@ -562,11 +558,31 @@ def run_order():
 
     source = get_source_storage()
 
+    if QUANTITY == "ALL":
+        order_quantity = source["count"]
+    else:
+        order_quantity = QUANTITY
+
+    if source["count"] < order_quantity:
+        raise RuntimeError(
+            "WASTE_INSUFFICIENT_STOCK: "
+            + str(source["count"])
+            + " REQUIRED: "
+            + str(order_quantity)
+        )
+
+    if order_quantity <= 0:
+        raise RuntimeError(
+            "WASTE_NO_ITEMS_TO_DISPOSE"
+        )
+
     print(
         "WASTE ORDER SOURCE:",
         source["id"],
         "AVAILABLE:",
-        source["count"]
+        source["count"],
+        "ORDER:",
+        order_quantity
     )
 
     if waste_unit.mode() != "items":
@@ -576,7 +592,7 @@ def run_order():
             "Will be changed to items."
         )
 
-    remaining = QUANTITY
+    remaining = order_quantity
     started = False
 
     try:
@@ -602,9 +618,9 @@ def run_order():
 
             print(
                 "MANUAL WASTE ORDER PROGRESS:",
-                QUANTITY - remaining,
+                order_quantity - remaining,
                 "/",
-                QUANTITY
+                order_quantity
             )
 
         wait_until_empty()
@@ -612,7 +628,7 @@ def run_order():
         print(
             "MANUAL WASTE ORDER COMPLETED:",
             ITEM_ID,
-            QUANTITY
+            order_quantity
         )
 
     finally:
