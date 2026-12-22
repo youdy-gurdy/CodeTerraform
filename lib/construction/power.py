@@ -1,12 +1,11 @@
 # ==========================================
-# CONSTRUCTION POWER v1.6
+# CONSTRUCTION POWER v1.7
 # Battery recovery and route energy estimation
 # ==========================================
 
 from transport.pioneer.power import swap_batteries
 from transport.pioneer.navigation import (
     get_drive_energy_per_meter,
-    get_drive_energy_multiplier,
 )
 
 from .navigation import (
@@ -181,10 +180,6 @@ def log_drive_profile(pioneer):
             (slot.index, slot.module_id)
         )
 
-    multiplier = get_drive_energy_multiplier(
-        pioneer
-    )
-
     energy_per_meter = get_drive_energy_per_meter(
         pioneer,
         TRAVEL_THROTTLE
@@ -193,11 +188,9 @@ def log_drive_profile(pioneer):
     print("=== CONSTRUCTION DRIVE PROFILE ===")
     print("Throttle command:", TRAVEL_THROTTLE)
     print("Installed modules:", installed_modules)
-    print("Navigation multiplier:", multiplier)
-    print("Base drive energy:", 0.2728, "Wh/m")
     print(
-        "Calculated drive energy:",
-        round(energy_per_meter, 5),
+        "Measured drive energy:",
+        energy_per_meter,
         "Wh/m"
     )
 
