@@ -5,13 +5,6 @@
 # - Monitor reagent stocks at all five biome Outposts.
 # - Select the Outpost containing the globally lowest-stock
 #   reagent below the threshold.
-# - Load up to the installed Cargo Pod count of reagent types.
-# - Request each reagent from the Home Depot separately.
-# - Load each supplied reagent before requesting the next.
-# - Deliver all loaded reagents to one biome Outpost.
-# - Confirm automatic Depot-to-Warehouse delivery.
-# - Recover existing cargo at Home Depot on startup.
-# - Recharge and repeat.
 # ============================================================
 
 from storage.core.query import (
@@ -938,64 +931,6 @@ def wait_for_depot_output_empty(
 
 
 # ============================================================
-# WAREHOUSE DELIVERY CONFIRMATION
-# ============================================================
-
-def wait_for_warehouse_delivery(
-    drone,
-    outpost_id,
-    item_id,
-    previous_stock,
-    delivered
-):
-
-    target_stock = previous_stock + delivered
-
-    drone.set_status(
-        "Waiting for Warehouse delivery: " + item_id
-    )
-
-    while True:
-
-        if is_stalled(drone):
-
-            print(
-                "WAREHOUSE DELIVERY WAIT STOPPED:",
-                drone.status()
-            )
-
-            return False
-
-        counts = get_warehouse_counts([
-            outpost_id
-        ])
-
-        if counts is None:
-
-            sleep(POLL_INTERVAL)
-
-            continue
-
-        current_stock = counts[outpost_id].get(
-            item_id,
-            0
-        )
-
-        if current_stock >= target_stock:
-
-            print(
-                "WAREHOUSE DELIVERY CONFIRMED:",
-                item_id,
-                "STOCK:",
-                current_stock
-            )
-
-            return True
-
-        sleep(POLL_INTERVAL)
-
-
-# ============================================================
 # DELIVERY
 # ============================================================
 
@@ -1039,23 +974,6 @@ def deliver_reagents(
                 )
 
                 return False
-
-            counts = get_warehouse_counts([
-                destination_outpost_id
-            ])
-
-            if counts is None:
-
-                print(
-                    "DESTINATION WAREHOUSE CHECK FAILED:",
-                    destination_outpost_id
-                )
-
-                return False
-
-            previous_stock = counts[
-                destination_outpost_id
-            ].get(item_id, 0)
 
             if not navigation.travel_to_station(
                 drone,
@@ -1119,19 +1037,20 @@ def deliver_reagents(
 
                     return False
 
-                if not wait_for_warehouse_delivery(
+                remaining = cargo.count(
                     drone,
-                    destination_outpost_id,
-                    item_id,
-                    previous_stock,
-                    batch_result["moved"]
-                ):
-                    return False
+                    item_id
+                )
 
-                # Warehouse delivery is confirmed.
-                # Do not wait for the entire Depot output
-                # to become empty; other output stacks are
-                # unrelated to this completed delivery.
+                print(
+                    "REAGENT CARGO REMAINING:",
+                    item_id,
+                    remaining
+                )
+
+                # Continue only while this reagent remains
+                # in the Drone's Cargo. Warehouse stock is
+                # not a delivery-completion condition.
 
             else:
 
@@ -1207,8 +1126,8 @@ def recover_existing_cargo(
 
     print("RECOVERY DESTINATION:", home_station.id)
 
-    # Reuse the normal Depot unload and Warehouse
-    # confirmation flow to return leftover reagents.
+    # Reuse the normal Depot unload flow to return
+    # leftover reagents.
     if not deliver_reagents(
         drone,
         home_outpost_id,
