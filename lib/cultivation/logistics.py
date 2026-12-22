@@ -121,12 +121,28 @@ class CropAutomatorLogistics:
         outpost_id,
         required_material_ids,
         stock_target,
-        replenish_threshold
+        replenish_threshold,
+        optional_material_ids=None
     ):
+        if optional_material_ids is None:
+            optional_material_ids = []
+
         needs_refill = []
+        required_refills = []
 
         for item_id in required_material_ids:
             current = self.get_slot_item_count(self.machine.input, item_id)
+
+            if current <= replenish_threshold:
+                needs_refill.append(item_id)
+                required_refills.append(item_id)
+
+        for item_id in optional_material_ids:
+            if item_id in required_material_ids:
+                continue
+
+            current = self.get_slot_item_count(self.machine.input, item_id)
+
             if current <= replenish_threshold:
                 needs_refill.append(item_id)
 
@@ -134,15 +150,17 @@ class CropAutomatorLogistics:
             return True
 
         snapshot = self.get_storage_snapshot(outpost_id)
+
         if snapshot is None:
-            return False
+            return not required_refills
 
         warehouses = self.get_warehouses(snapshot, outpost_id)
+
         if not warehouses:
             self.log("No Warehouse found in outpost")
-            return False
+            return not required_refills
 
-        all_success = True
+        all_required_success = True
 
         for item_id in needs_refill:
             current = self.get_slot_item_count(self.machine.input, item_id)
@@ -151,6 +169,7 @@ class CropAutomatorLogistics:
                 continue
 
             required = stock_target - current
+
             if required <= 0:
                 continue
 
@@ -159,18 +178,30 @@ class CropAutomatorLogistics:
             )
 
             if not success:
-                all_success = False
+                if item_id in required_material_ids:
+                    all_required_success = False
+                    self.log(
+                        "Required material unavailable: " + item_id
+                    )
+                else:
+                    self.log(
+                        "Optional material unavailable: " + item_id
+                    )
                 continue
 
             actual = self.get_slot_item_count(self.machine.input, item_id)
+
             if actual < stock_target:
                 self.log(
-                    "Replenishment verification failed: " + item_id +
-                    " current=" + str(actual)
+                    "Replenishment incomplete: " + item_id +
+                    " current=" + str(actual) +
+                    " target=" + str(stock_target)
                 )
-                all_success = False
 
-        return all_success
+                if item_id in required_material_ids:
+                    all_required_success = False
+
+        return all_required_success
 
     def transfer_output_to_warehouse(self, outpost_id):
         output_count = self.machine.output.count()

@@ -88,14 +88,22 @@ class CropAutomatorController:
             if seed_id not in seed_ids:
                 seed_ids.append(seed_id)
 
-        result = list(seed_ids)
+        return seed_ids
 
-        if self.fertilizer_id not in result:
-            result.append(self.fertilizer_id)
-        if self.accelerant_id not in result:
-            result.append(self.accelerant_id)
+    def get_optional_material_ids(self):
+        return [
+            self.fertilizer_id,
+            self.accelerant_id,
+        ]
 
-        return result
+    def ensure_material_stock(self, required_material_ids):
+        return self.logistics.ensure_material_stock(
+            self.outpost_id,
+            required_material_ids,
+            self.stock_target,
+            self.replenish_threshold,
+            optional_material_ids=self.get_optional_material_ids()
+        )
 
     def plant_at(self, sector, crop_code):
         crop = self.crop_config[crop_code]
@@ -105,32 +113,10 @@ class CropAutomatorController:
         if cell is None or cell.status != "empty" or cell.plant:
             return False
 
-        accelerant_doses, fertilizer_doses = (
-            self.treatments.get_treatment_dose_counts(cell, crop)
-        )
-
         if self.logistics.get_slot_item_count(
             self.machine.input, seed_id
         ) < 1:
             self.log("Seed unavailable: " + seed_id)
-            return False
-
-        if self.logistics.get_slot_item_count(
-            self.machine.input, self.accelerant_id
-        ) < accelerant_doses:
-            self.log(
-                "Growth accelerant unavailable: required=" +
-                str(accelerant_doses)
-            )
-            return False
-
-        if self.logistics.get_slot_item_count(
-            self.machine.input, self.fertilizer_id
-        ) < fertilizer_doses:
-            self.log(
-                "Fertilizer unavailable: required=" +
-                str(fertilizer_doses)
-            )
             return False
 
         result = self.jobs.submit_and_wait("plant", sector, seed_id)
@@ -167,12 +153,7 @@ class CropAutomatorController:
             if cell.status != "mature":
                 return
 
-            if not self.logistics.ensure_material_stock(
-                self.outpost_id,
-                required_material_ids,
-                self.stock_target,
-                self.replenish_threshold
-            ):
+            if not self.ensure_material_stock(required_material_ids):
                 return
 
             harvested = self.jobs.harvest_at(
@@ -195,12 +176,7 @@ class CropAutomatorController:
         if cell.status != "empty":
             return
 
-        if not self.logistics.ensure_material_stock(
-            self.outpost_id,
-            required_material_ids,
-            self.stock_target,
-            self.replenish_threshold
-        ):
+        if not self.ensure_material_stock(required_material_ids):
             return
 
         self.plant_at(sector, crop_code)
@@ -224,16 +200,12 @@ class CropAutomatorController:
         self.log("Outpost: " + str(self.outpost_id))
         self.log("Assigned cells: " + str(len(assigned_sectors)))
         self.log("Required materials: " + str(required_material_ids))
+        self.log("Optional materials: " + str(self.get_optional_material_ids()))
 
         self.jobs.drain_results()
 
         while True:
-            self.logistics.ensure_material_stock(
-                self.outpost_id,
-                required_material_ids,
-                self.stock_target,
-                self.replenish_threshold
-            )
+            self.ensure_material_stock(required_material_ids)
 
             if (
                 self.machine.output.count()

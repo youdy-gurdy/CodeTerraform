@@ -1,75 +1,90 @@
 # ==========================================
-# WATER PUMP CONTROLLER v1.0
+# SPRINKLER CONTROLLER v1.0
 #
 # DESIGN:
-# - Stop pumping when the connected tank is nearly full.
-# - Resume pumping when storage capacity is available.
+# - Detect the outpost containing this sprinkler.
+# - Automatically detect a water tank in the same outpost.
+# - Connect to the first available water tank.
+# - Keep the sprinkler enabled.
+# - Retry water connection periodically.
 # ==========================================
 
-TARGET_ID = "liquid_tank_46"
+CHECK_INTERVAL = 60
 
-THROTTLE = 1.0
-STOP_THRESHOLD = 0.95
-RESTART_THRESHOLD = 0.70
 
-POLL_INTERVAL = 5
+def get_local_outpost():
+
+    network = get_component("outpost_network")
+
+    if network is None:
+        return None
+
+    for outpost_ref in network.outposts():
+
+        for machine_ref in outpost_ref.harvesting_machines():
+
+            if machine_ref.id == self.id:
+                return outpost_ref
+
+    return None
+
+
+def ensure_water_connection():
+
+    water_in = self.water_in
+    outpost_ref = get_local_outpost()
+
+    if outpost_ref is None:
+        return False
+
+    water_tank_ids = []
+
+    for ref in outpost_ref.buildings("liquid_tank"):
+
+        tank = get_component(ref.id)
+
+        if tank is None:
+            continue
+
+        if tank.fluid() == "water":
+            water_tank_ids.append(ref.id)
+
+    connected_id = water_in.connected_id()
+
+    if connected_id in water_tank_ids:
+        return True
+
+    if not water_tank_ids:
+        return False
+
+    target_id = water_tank_ids[0]
+
+    result = water_in.connect(target_id)
+
+    if getattr(result, "status", None) != "ok":
+        return False
+
+    if water_in.connected_id() != target_id:
+        return False
+
+    print("SPRINKLER WATER CONNECTED:", target_id)
+
+    return True
 
 
 # ==========================================
-# CONNECTION
-# ==========================================
-
-connection = self.water_out.connect(TARGET_ID)
-
-if connection.status != "ok":
-    raise Exception("Water output connection failed")
-
-
-# ==========================================
-# INITIALIZE
-# ==========================================
-
-tank = get_component(TARGET_ID)
-
-pumping = tank.fill_pct() < STOP_THRESHOLD
-
-result = self.set_throttle(
-    THROTTLE if pumping else 0.0
-)
-
-if result.status != "ok":
-    raise Exception("Failed to set pump throttle")
-
-
-# ==========================================
-# MONITOR
+# MAIN
 # ==========================================
 
 while True:
 
-    fill = tank.fill_pct()
+    ensure_water_connection()
 
-    if fill >= STOP_THRESHOLD:
-        pumping = False
+    if not self.is_enabled():
 
-    elif fill <= RESTART_THRESHOLD:
-        pumping = True
+        result = self.set_enabled(True)
 
-    target_throttle = THROTTLE if pumping else 0.0
+        if getattr(result, "status", None) == "ok":
+            print("SPRINKLER ENABLED")
 
-    result = self.set_throttle(target_throttle)
-
-    if result.status != "ok":
-        raise Exception("Failed to set pump throttle")
-
-    rate = self.pump_rate()
-    stalled = self.is_stalled()
-
-    self.set_status(
-        "Tank: " + str(round(fill * 100, 1)) + "%"
-        + " | Water flow: " + str(round(rate, 2)) + " t/h"
-        + " | Pumping: " + str(pumping)
-        + " | Stalled: " + str(stalled)
-    )
-
-    sleep(POLL_INTERVAL)
+    sleep(CHECK_INTERVAL)
