@@ -6,6 +6,7 @@
 from transport.pioneer.power import swap_batteries
 from transport.pioneer.navigation import (
     get_drive_energy_per_meter,
+    get_drive_energy_multiplier,
 )
 
 from .navigation import (
@@ -170,37 +171,91 @@ def get_return_energy(pioneer, base_x, base_y):
     )
 
 
-def log_energy_measurement(
+def log_drive_profile(pioneer):
+
+    installed_modules = []
+
+    for slot in pioneer.modules():
+
+        installed_modules.append(
+            (slot.index, slot.module_id)
+        )
+
+    multiplier = get_drive_energy_multiplier(
+        pioneer
+    )
+
+    energy_per_meter = get_drive_energy_per_meter(
+        pioneer,
+        TRAVEL_THROTTLE
+    )
+
+    print("=== CONSTRUCTION DRIVE PROFILE ===")
+    print("Throttle command:", TRAVEL_THROTTLE)
+    print("Installed modules:", installed_modules)
+    print("Navigation multiplier:", multiplier)
+    print("Base drive energy:", 0.2728, "Wh/m")
+    print(
+        "Calculated drive energy:",
+        round(energy_per_meter, 5),
+        "Wh/m"
+    )
+
+    return energy_per_meter
+
+
+def log_energy_analysis(
     operation,
-    start_wh,
-    end_wh,
-    distance=None
+    distance,
+    consumed_wh,
+    energy_per_meter
 ):
 
-    consumed_wh = start_wh - end_wh
+    print("=== ENERGY ANALYSIS ===")
+    print("Operation:", operation)
+    print("Measured distance:", round(distance, 3), "m")
+    print("Measured consumption:", round(consumed_wh, 3), "Wh")
+
+    if distance <= 0:
+
+        print("Measured energy per meter: unavailable")
+        return
+
+    measured_energy_per_meter = (
+        consumed_wh / distance
+    )
+
+    expected_wh = (
+        distance * energy_per_meter
+    )
+
+    difference_wh = (
+        consumed_wh - expected_wh
+    )
 
     print(
-        "ENERGY MEASUREMENT:",
-        operation,
-        "START:",
-        round(start_wh, 3),
-        "Wh",
-        "END:",
-        round(end_wh, 3),
-        "Wh",
-        "CONSUMED:",
-        round(consumed_wh, 3),
+        "Measured energy per meter:",
+        round(measured_energy_per_meter, 5),
+        "Wh/m"
+    )
+
+    print(
+        "Expected energy per meter:",
+        round(energy_per_meter, 5),
+        "Wh/m"
+    )
+
+    print(
+        "Expected drive consumption:",
+        round(expected_wh, 3),
         "Wh"
     )
 
-    if distance is not None:
-
-        print(
-            "ENERGY DISTANCE:",
-            operation,
-            round(distance, 3),
-            "m"
-        )
+    print(
+        "Actual minus expected:",
+        round(difference_wh, 3),
+        "Wh"
+    )
 
 
 def recover_battery(
@@ -211,6 +266,11 @@ def recover_battery(
 ):
 
     print("=== BATTERY RECOVERY ===")
+
+    energy_per_meter = get_drive_energy_per_meter(
+        pioneer,
+        TRAVEL_THROTTLE
+    )
 
     return_distance = pioneer.nav.get_distance_to(
         base_x,
@@ -227,7 +287,8 @@ def recover_battery(
 
     print(
         "Emergency return distance:",
-        round(return_distance, 2)
+        round(return_distance, 2),
+        "m"
     )
 
     print(
@@ -262,10 +323,7 @@ def recover_battery(
 
         return_end_wh = pioneer.battery.wh()
 
-        log_energy_measurement(
-            "RETURN",
-            return_start_wh,
-            return_end_wh,
+        actual_distance = (
             return_distance
             - pioneer.nav.get_distance_to(
                 base_x,
@@ -273,20 +331,31 @@ def recover_battery(
             )
         )
 
+        log_energy_analysis(
+            "RETURN",
+            actual_distance,
+            return_start_wh - return_end_wh,
+            energy_per_meter
+        )
+
         print("Battery recovery failed: base not reached")
         return False
 
     return_end_wh = pioneer.battery.wh()
 
-    log_energy_measurement(
-        "RETURN",
-        return_start_wh,
-        return_end_wh,
+    actual_distance = (
         return_distance
         - pioneer.nav.get_distance_to(
             base_x,
             base_y
         )
+    )
+
+    log_energy_analysis(
+        "RETURN",
+        actual_distance,
+        return_start_wh - return_end_wh,
+        energy_per_meter
     )
 
     result = swap_batteries(
@@ -319,23 +388,13 @@ def travel_with_reserve(
     remaining_stops=None
 ):
 
-    energy_per_meter = get_drive_energy_per_meter(
-        pioneer,
-        TRAVEL_THROTTLE
-    )
-
-    print(
-        "Travel throttle:",
-        TRAVEL_THROTTLE
-    )
-
-    print(
-        "Drive energy:",
-        round(energy_per_meter, 5),
-        "Wh/m"
+    energy_per_meter = log_drive_profile(
+        pioneer
     )
 
     for attempt in range(MAX_RETURN_RECOVERIES):
+
+        print("=== ROUTE RESERVE CHECK ===")
 
         print(
             "Travel attempt:",
@@ -361,9 +420,12 @@ def travel_with_reserve(
 
             return False
 
-        route_energy = get_required_energy(
-            route_distance,
-            pioneer
+        drive_energy = (
+            route_distance * energy_per_meter
+        )
+
+        route_energy = (
+            drive_energy + BATTERY_MARGIN
         )
 
         print(
@@ -373,13 +435,25 @@ def travel_with_reserve(
         )
 
         print(
-            "Remaining route energy:",
+            "Estimated drive consumption:",
+            round(drive_energy, 2),
+            "Wh"
+        )
+
+        print(
+            "Battery safety margin:",
+            BATTERY_MARGIN,
+            "Wh"
+        )
+
+        print(
+            "Total estimated route energy:",
             round(route_energy, 2),
             "Wh"
         )
 
         print(
-            "Available battery:",
+            "Battery available:",
             round(current_wh, 2),
             "Wh"
         )
@@ -499,16 +573,26 @@ def travel_with_reserve(
             target_y
         )
 
-        log_energy_measurement(
+        actual_distance = (
+            travel_start_distance
+            - travel_end_distance
+        )
+
+        log_energy_analysis(
             "TRAVEL",
-            travel_start_wh,
-            travel_end_wh,
-            travel_start_distance - travel_end_distance
+            actual_distance,
+            travel_start_wh - travel_end_wh,
+            energy_per_meter
         )
 
         if reached:
 
             current_wh = pioneer.battery.wh()
+
+            return_distance = pioneer.nav.get_distance_to(
+                base_x,
+                base_y
+            )
 
             return_energy = get_return_energy(
                 pioneer,
@@ -516,14 +600,22 @@ def travel_with_reserve(
                 base_y
             )
 
+            print("=== ARRIVAL RESERVE CHECK ===")
+
             print(
-                "Arrival battery:",
+                "Battery at destination:",
                 round(current_wh, 2),
                 "Wh"
             )
 
             print(
-                "Actual return reserve:",
+                "Distance back to base:",
+                round(return_distance, 2),
+                "m"
+            )
+
+            print(
+                "Estimated return energy:",
                 round(return_energy, 2),
                 "Wh"
             )

@@ -53,34 +53,44 @@ def travel_to(
     abort_check=None
 ):
 
-    print("Traveling to target")
+    print("=== PIONEER NAVIGATION START ===")
+    print("Operation: TRAVEL")
+    print("Throttle command:", throttle)
 
     start_wh = pioneer.battery.wh()
-    aborted = False
+
+    print("Battery start:", round(start_wh, 3), "Wh")
 
     pioneer.nav.set_target(target_x, target_y)
     pioneer.nav.set_throttle(throttle)
 
+    print("Vehicle status:", pioneer.status())
+
+    aborted = False
+
     while pioneer.nav.get_distance_to(target_x, target_y) > arrival_distance:
 
         if abort_check is not None and abort_check():
-            print("Travel interrupted")
+            print("Navigation interrupted")
             aborted = True
             break
 
-        print("Traveling:", pioneer.battery.wh(), "Wh")
         sleep(poll_interval)
 
     pioneer.nav.brake()
 
     end_wh = pioneer.battery.wh()
 
-    if aborted:
-        print("Travel stopped before reaching target")
-    else:
-        print("Target reached")
+    print("=== PIONEER NAVIGATION END ===")
 
-    print("Travel consumption:", round(start_wh - end_wh, 2), "Wh")
+    if aborted:
+        print("Result: INTERRUPTED")
+    else:
+        print("Result: TARGET REACHED")
+
+    print("Battery end:", round(end_wh, 3), "Wh")
+    print("Battery consumed:", round(start_wh - end_wh, 3), "Wh")
+    print("Vehicle status:", pioneer.status())
 
     return start_wh, end_wh
 
@@ -94,25 +104,31 @@ def return_to_base(
     arrival_distance=ARRIVAL_DISTANCE
 ):
 
+    print("=== PIONEER NAVIGATION START ===")
+    print("Operation: RETURN")
+    print("Throttle command:", throttle)
+
     start_wh = pioneer.battery.wh()
 
-    print("Returning to base")
-    print("Return battery:", round(start_wh, 2), "Wh")
+    print("Battery start:", round(start_wh, 3), "Wh")
 
     pioneer.nav.set_target(base_x, base_y)
     pioneer.nav.set_throttle(throttle)
 
+    print("Vehicle status:", pioneer.status())
+
     while pioneer.nav.get_distance_to(base_x, base_y) > arrival_distance:
 
-        print("Returning:", pioneer.battery.wh(), "Wh")
         sleep(poll_interval)
 
     pioneer.nav.brake()
 
     end_wh = pioneer.battery.wh()
 
-    print("Base reached")
-    print("Return consumption:", round(start_wh - end_wh, 2), "Wh")
-    print("Battery remaining:", round(end_wh, 2), "Wh")
+    print("=== PIONEER NAVIGATION END ===")
+    print("Result: BASE REACHED")
+    print("Battery end:", round(end_wh, 3), "Wh")
+    print("Battery consumed:", round(start_wh - end_wh, 3), "Wh")
+    print("Vehicle status:", pioneer.status())
 
     return start_wh, end_wh
