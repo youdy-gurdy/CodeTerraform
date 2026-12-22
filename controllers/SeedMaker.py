@@ -1,11 +1,13 @@
 # ============================================================
-# SEED MAKER CONTROLLER v1.0
+# SEED MAKER CONTROLLER v1.1
 #
 # DESIGN:
 # - Continuously produce known seeds with low Warehouse stock.
 # - Prioritize the seed with the lowest current stock.
-# - Skip recipes whose samples are unavailable.
-# - Verify all three samples before starting any transfer.
+# - Resume partially loaded recipes after restart.
+# - Reuse existing input samples and load only missing samples.
+# - Skip recipes whose missing samples are unavailable.
+# - Verify all three samples before starting production.
 # - Load samples from local Warehouses through Storage Manager.
 # - Return produced seeds to a local Warehouse through Storage Manager.
 # - Detect the Seed Maker's Outpost automatically.
@@ -209,25 +211,37 @@ def get_recipe_list(machine):
 
 def select_target_recipe(
     warehouses,
-    recipes
+    recipes,
+    existing_inputs
 ):
 
     seed_stock = get_seed_stock(warehouses)
     sample_stock = seed_stock
+
+    recovering = bool(existing_inputs)
 
     candidates = []
 
     for recipe in recipes:
 
         seed_id = recipe["seed_id"]
+        blend = recipe["blend"]
         current_stock = seed_stock.get(seed_id, 0)
 
-        if current_stock >= TARGET_STOCK:
+        # Existing input must belong to the recipe.
+        if not set(existing_inputs.keys()).issubset(
+            set(blend)
+        ):
+            continue
+
+        # A partially loaded recipe must be completed even
+        # if another controller has already reached the target.
+        if not recovering and current_stock >= TARGET_STOCK:
             continue
 
         candidates.append({
             "seed_id": seed_id,
-            "blend": recipe["blend"],
+            "blend": blend,
             "stock": current_stock,
         })
 
@@ -243,6 +257,11 @@ def select_target_recipe(
         missing_samples = []
 
         for item_id in candidate["blend"]:
+
+            # Samples already inside the machine do not
+            # need another Warehouse transfer.
+            if item_id in existing_inputs:
+                continue
 
             available = sample_stock.get(item_id, 0)
 
@@ -270,16 +289,33 @@ def select_target_recipe(
 
             continue
 
-        print(
-            "SEED RECIPE SELECTED:",
-            candidate["seed_id"],
-            "CURRENT STOCK:",
-            candidate["stock"]
-        )
+        if recovering:
+
+            print(
+                "SEED RECIPE RECOVERY:",
+                candidate["seed_id"],
+                "EXISTING INPUTS:",
+                len(existing_inputs)
+            )
+        else:
+
+            print(
+                "SEED RECIPE SELECTED:",
+                candidate["seed_id"],
+                "CURRENT STOCK:",
+                candidate["stock"]
+            )
 
         return candidate
 
-    if candidates:
+    if recovering:
+
+        print(
+            "SEED MAKER WAITING:",
+            "NO RECIPE MATCHES EXISTING INPUT"
+        )
+
+    elif candidates:
 
         print(
             "SEED MAKER WAITING:",
@@ -433,21 +469,6 @@ def clear_output(machine, outpost_id):
     )
 
 
-def input_is_empty(machine):
-
-    for stack in machine.input.stacks():
-
-        count = get_valid_stack_count(stack)
-
-        if count is None:
-            return False
-
-        if count > 0:
-            return False
-
-    return True
-
-
 def get_input_counts(machine):
 
     counts = {}
@@ -505,11 +526,29 @@ def load_blend(
     warehouses
 ):
 
-    if not input_is_empty(machine):
+    existing_inputs = get_input_counts(machine)
+
+    if existing_inputs is None:
         return False
 
-    # Preflight all three samples before transferring anything.
+    if len(existing_inputs) > COMBINATION_SIZE:
+        return False
+
+    for item_id, count in existing_inputs.items():
+
+        if count != SAMPLE_QUANTITY:
+            return False
+
+        if item_id not in blend:
+            return False
+
+    missing_samples = []
+
+    # Preflight only the samples that are not already loaded.
     for item_id in blend:
+
+        if item_id in existing_inputs:
+            continue
 
         source_id = get_source_warehouse(
             warehouses,
@@ -525,16 +564,16 @@ def load_blend(
 
             return False
 
-    # All required samples are available.
-    for item_id in blend:
+        missing_samples.append({
+            "item_id": item_id,
+            "source_id": source_id,
+        })
 
-        source_id = get_source_warehouse(
-            warehouses,
-            item_id
-        )
+    # Load only missing samples.
+    for sample in missing_samples:
 
-        if source_id is None:
-            return False
+        item_id = sample["item_id"]
+        source_id = sample["source_id"]
 
         result = execute_transfer(
             source_id,
@@ -714,11 +753,29 @@ def run():
                     sleep(POLL_INTERVAL)
                     continue
 
-            if not input_is_empty(machine):
+            existing_inputs = get_input_counts(machine)
+
+            if existing_inputs is None:
 
                 print(
                     "SEED MAKER WAITING:",
-                    "INPUT NOT EMPTY"
+                    "INVALID INPUT STATE"
+                )
+
+                sleep(POLL_INTERVAL)
+                continue
+
+            if (
+                len(existing_inputs) > COMBINATION_SIZE
+                or any(
+                    count != SAMPLE_QUANTITY
+                    for count in existing_inputs.values()
+                )
+            ):
+
+                print(
+                    "SEED MAKER WAITING:",
+                    "INPUT CANNOT BE RECOVERED"
                 )
 
                 sleep(POLL_INTERVAL)
@@ -775,7 +832,8 @@ def run():
 
             recipe = select_target_recipe(
                 warehouses,
-                recipes
+                recipes,
+                existing_inputs
             )
 
             if recipe is None:
