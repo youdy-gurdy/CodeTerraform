@@ -1128,6 +1128,11 @@ def deliver_reagents(
                 ):
                     return False
 
+                # Warehouse delivery is confirmed.
+                # Do not wait for the entire Depot output
+                # to become empty; other output stacks are
+                # unrelated to this completed delivery.
+
             else:
 
                 print(
@@ -1152,13 +1157,12 @@ def deliver_reagents(
                         )
                         return False
 
-            if not wait_for_depot_output_empty(
-                drone,
-                destination_station
-            ):
-                return False
+                if not wait_for_depot_output_empty(
+                    drone,
+                    destination_station
+                ):
+                    return False
 
-            if batch_result["moved"] <= 0:
                 sleep(POLL_INTERVAL)
 
         print(
