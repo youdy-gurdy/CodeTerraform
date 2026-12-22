@@ -386,11 +386,10 @@ def select_destination(counts, home_outpost_id):
     return selected[3]
 
 
-def select_destination_reagents(
+def select_destination_reagent(
     counts,
     home_outpost_id,
-    destination_outpost_id,
-    cargo_pod_count
+    destination_outpost_id
 ):
 
     candidates = []
@@ -417,6 +416,9 @@ def select_destination_reagents(
             item_id
         ))
 
+    if not candidates:
+        return None
+
     candidates.sort(
         key=lambda entry: (
             entry[0],
@@ -424,28 +426,17 @@ def select_destination_reagents(
         )
     )
 
-    selected = candidates[:cargo_pod_count]
+    selected = candidates[0]
+    item_id = selected[2]
 
     print(
-        "DESTINATION REAGENT TYPES:",
-        len(selected),
-        "/",
-        cargo_pod_count
+        "REAGENT SELECTED:",
+        item_id,
+        "DESTINATION STOCK:",
+        selected[0]
     )
 
-    for stock, reagent_index, item_id in selected:
-
-        print(
-            "REAGENT SELECTED:",
-            item_id,
-            "DESTINATION STOCK:",
-            stock
-        )
-
-    return [
-        item_id
-        for stock, reagent_index, item_id in selected
-    ]
+    return item_id
 
 
 # ============================================================
@@ -1037,10 +1028,7 @@ def deliver_reagents(
 
                     return False
 
-                remaining = cargo.count(
-                    drone,
-                    item_id
-                )
+                remaining = cargo.count(drone, item_id)
 
                 print(
                     "REAGENT CARGO REMAINING:",
@@ -1296,18 +1284,16 @@ def run(drone):
             return
 
         # --------------------------------------
-        # Select reagent types up to the number
-        # of installed Cargo Pods.
+        # Select only one reagent for this trip.
         # --------------------------------------
 
-        selected_reagents = select_destination_reagents(
+        selected_reagent = select_destination_reagent(
             counts,
             home_outpost_id,
-            destination_outpost_id,
-            cargo_pod_count
+            destination_outpost_id
         )
 
-        if not selected_reagents:
+        if selected_reagent is None:
 
             sleep(POLL_INTERVAL)
 
@@ -1394,106 +1380,97 @@ def run(drone):
             if destination_station is None:
                 return
 
-        selected_reagents = select_destination_reagents(
+        selected_reagent = select_destination_reagent(
             counts,
             home_outpost_id,
-            destination_outpost_id,
-            cargo_pod_count
+            destination_outpost_id
         )
 
-        if not selected_reagents:
+        if selected_reagent is None:
 
             sleep(POLL_INTERVAL)
 
             continue
 
         # --------------------------------------
-        # Request and load each reagent.
-        # One reagent type per Cargo Pod.
+        # Request and load exactly one reagent.
         # --------------------------------------
 
-        for item_id in selected_reagents:
+        if is_stalled(drone):
 
-            if is_stalled(drone):
-
-                print(
-                    "REAGENT LOADING STOPPED:",
-                    drone.status()
-                )
-
-                return
-
-            loaded_types = len(
-                find_loaded_reagents(drone)
+            print(
+                "REAGENT LOADING STOPPED:",
+                drone.status()
             )
 
-            if loaded_types >= cargo_pod_count:
+            return
 
-                print(
-                    "ALL CARGO PODS ASSIGNED:",
-                    cargo_pod_count
-                )
+        item_id = selected_reagent
 
-                break
+        available_space = get_remaining_cargo_capacity(
+            drone,
+            item_id
+        )
 
-            available_space = get_remaining_cargo_capacity(
-                drone,
+        request_quantity = min(
+            REPLENISH_QUANTITY,
+            available_space
+        )
+
+        if request_quantity <= 0:
+
+            print(
+                "NO CARGO SPACE FOR REAGENT:",
                 item_id
             )
 
-            request_quantity = min(
-                REPLENISH_QUANTITY,
-                available_space
-            )
+            return
 
-            if request_quantity <= 0:
+        print(
+            "REAGENT LOAD PLAN:",
+            item_id,
+            "REQUEST:",
+            request_quantity,
+            "CARGO SPACE:",
+            available_space
+        )
 
-                print(
-                    "NO CARGO SPACE FOR REAGENT:",
-                    item_id
-                )
+        loaded = request_and_load_reagent(
+            drone,
+            home_station,
+            item_id,
+            request_quantity
+        )
 
-                break
-
-            print(
-                "REAGENT LOAD PLAN:",
-                item_id,
-                "REQUEST:",
-                request_quantity,
-                "CARGO SPACE:",
-                available_space
-            )
-
-            loaded = request_and_load_reagent(
-                drone,
-                home_station,
-                item_id,
-                request_quantity
-            )
-
-            if loaded < 0:
-
-                print(
-                    "REAGENT LOAD FAILED - STOPPING:",
-                    item_id
-                )
-
-                return
-
-            if loaded == 0:
-
-                continue
+        if loaded < 0:
 
             print(
-                "REAGENT CARGO TOTAL:",
-                cargo.total_count(drone),
-                "/",
-                cargo.capacity(drone)
+                "REAGENT LOAD FAILED - STOPPING:",
+                item_id
             )
+
+            return
+
+        if loaded == 0:
+
+            print(
+                "NO REAGENT LOADED:",
+                item_id
+            )
+
+            sleep(POLL_INTERVAL)
+
+            continue
+
+        print(
+            "REAGENT CARGO TOTAL:",
+            cargo.total_count(drone),
+            "/",
+            cargo.capacity(drone)
+        )
 
         # --------------------------------------
-        # Deliver all loaded reagents to the
-        # selected biome Outpost.
+        # Deliver the single loaded reagent.
         # --------------------------------------
 
         loaded_reagents = find_loaded_reagents(drone)
@@ -1505,6 +1482,15 @@ def run(drone):
             sleep(POLL_INTERVAL)
 
             continue
+
+        if len(loaded_reagents) != 1:
+
+            print(
+                "UNEXPECTED MULTIPLE REAGENT TYPES:",
+                loaded_reagents
+            )
+
+            return
 
         if not deliver_reagents(
             drone,
@@ -1519,13 +1505,13 @@ def run(drone):
         print(
             "REAGENT DELIVERY COMPLETED:",
             destination_outpost_id,
-            "TYPES:",
-            len(loaded_reagents)
+            "ITEM:",
+            item_id
         )
 
         # --------------------------------------
         # Recharge before selecting the next
-        # destination.
+        # reagent.
         # --------------------------------------
 
         if not service.charge_at_station(
