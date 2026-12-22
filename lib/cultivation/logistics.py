@@ -1,5 +1,5 @@
 # ==========================================
-# CROP AUTOMATOR LOGISTICS v1.0
+# CROP AUTOMATOR LOGISTICS v1.1
 # Manage input materials and output transfers
 # ==========================================
 
@@ -27,6 +27,20 @@ class CropAutomatorLogistics:
                 total += stack.count
 
         return total
+
+    @staticmethod
+    def get_moved_quantity(result, requested):
+        moved = getattr(result, "moved", None)
+
+        if (
+            not isinstance(moved, int)
+            or isinstance(moved, bool)
+            or moved < 0
+            or moved > requested
+        ):
+            return 0
+
+        return moved
 
     @staticmethod
     def get_warehouse_item_count(equipment, item_id):
@@ -75,6 +89,26 @@ class CropAutomatorLogistics:
 
         return result
 
+    @staticmethod
+    def get_terraformer_ids(snapshot, outpost_id):
+        result = []
+
+        for equipment in snapshot.get("equipment", []):
+            if equipment.get("outpost_id") != outpost_id:
+                continue
+
+            equipment_type = equipment.get("type", "")
+
+            if "terraformer" not in equipment_type:
+                continue
+
+            equipment_id = equipment.get("id")
+
+            if equipment_id:
+                result.append(equipment_id)
+
+        return result
+
     def transfer_material_from_warehouses(
         self, warehouses, item_id, quantity
     ):
@@ -105,10 +139,16 @@ class CropAutomatorLogistics:
                 break
 
             moved = result.get("moved", 0)
-            if moved <= 0:
+
+            if (
+                not isinstance(moved, int)
+                or isinstance(moved, bool)
+                or moved <= 0
+            ):
                 break
 
             remaining -= moved
+
             self.log(
                 "Material replenished: " + item_id +
                 " moved=" + str(moved)
@@ -203,58 +243,229 @@ class CropAutomatorLogistics:
 
         return all_required_success
 
+    def transfer_output_to_terraformers(
+        self, snapshot, outpost_id
+    ):
+        remaining = self.get_slot_item_count(
+            self.machine.output,
+            "forage"
+        )
+
+        if remaining <= 0:
+            return 0
+
+        terraformer_ids = self.get_terraformer_ids(
+            snapshot,
+            outpost_id
+        )
+
+        for terraformer_id in terraformer_ids:
+            if remaining <= 0:
+                break
+
+            terraformer = get_component(terraformer_id)
+
+            if terraformer is None:
+                continue
+
+            try:
+                requirements = terraformer.batch_requirements() or {}
+                input_count = terraformer.input.count()
+                input_capacity = terraformer.input.capacity()
+                existing_forage = self.get_slot_item_count(
+                    terraformer.input,
+                    "forage"
+                )
+            except Exception as error:
+                self.log(
+                    "Terraformer input read failed: " +
+                    terraformer_id + " " + str(error)
+                )
+                continue
+
+            forage_required = requirements.get("forage", 0)
+
+            if (
+                not isinstance(forage_required, (int, float))
+                or isinstance(forage_required, bool)
+                or forage_required <= 0
+            ):
+                continue
+
+            available_space = input_capacity - input_count
+            remaining_requirement = max(
+                0,
+                forage_required - existing_forage
+            )
+
+            quantity = min(
+                remaining,
+                available_space,
+                remaining_requirement
+            )
+
+            if quantity <= 0:
+                continue
+
+            try:
+                connection = self.machine.output.connect(
+                    terraformer_id
+                )
+
+                if getattr(connection, "status", None) != "ok":
+                    self.log(
+                        "Terraformer output connection failed: " +
+                        terraformer_id + " status=" +
+                        str(getattr(connection, "status", None))
+                    )
+                    continue
+
+                connected_id = self.machine.output.connected_id()
+
+                if connected_id != terraformer_id:
+                    self.log(
+                        "Terraformer output connection mismatch: " +
+                        terraformer_id
+                    )
+                    continue
+
+                result = self.machine.output.send(
+                    "forage",
+                    quantity,
+                    None,
+                    "exact"
+                )
+
+            except Exception as error:
+                self.log(
+                    "Terraformer output transfer error: " +
+                    terraformer_id + " " + str(error)
+                )
+                continue
+
+            moved = self.get_moved_quantity(result, quantity)
+
+            if moved > 0:
+                remaining -= moved
+
+                self.log(
+                    "Output transferred: " + str(moved) +
+                    " forage to Terraformer " + terraformer_id
+                )
+
+            if (
+                moved != quantity
+                or getattr(result, "status", None) != "ok"
+            ):
+                self.log(
+                    "Terraformer transfer incomplete: " +
+                    terraformer_id +
+                    " status=" +
+                    str(getattr(result, "status", None)) +
+                    " moved=" + str(moved) +
+                    " requested=" + str(quantity)
+                )
+
+        return remaining
+
     def transfer_output_to_warehouse(self, outpost_id):
-        output_count = self.machine.output.count()
+        output_count = self.get_slot_item_count(
+            self.machine.output,
+            "forage"
+        )
 
         if output_count <= 0:
             return True
 
         snapshot = self.get_storage_snapshot(outpost_id)
+
         if snapshot is None:
             return False
+
+        remaining = self.transfer_output_to_terraformers(
+            snapshot,
+            outpost_id
+        )
+
+        if remaining <= 0:
+            return True
 
         plan = get_destination(
             outpost_id,
             "forage",
-            output_count,
+            remaining,
             allowed_types=["warehouse"],
             snapshot=snapshot
         )
 
         destinations = plan.get("destinations", [])
+
         if not destinations:
             self.log(
-                "No Warehouse capacity for output: " + str(output_count)
+                "No Warehouse capacity for output: " + str(remaining)
             )
             return False
 
-        destination = destinations[0]
-        destination_id = destination["equipment_id"]
-        allocated = destination["quantity"]
+        all_transferred = True
 
-        if allocated <= 0:
-            return False
+        for destination in destinations:
+            if remaining <= 0:
+                break
 
-        before = self.machine.output.count()
-        result = execute_transfer(
-            self.machine.id,
-            destination_id,
-            "forage",
-            allocated
-        )
-        after = self.machine.output.count()
+            destination_id = destination["equipment_id"]
+            allocated = min(
+                destination.get("quantity", 0),
+                remaining
+            )
 
-        if after < before:
+            if allocated <= 0:
+                continue
+
+            result = execute_transfer(
+                self.machine.id,
+                destination_id,
+                "forage",
+                allocated
+            )
+
+            moved = result.get("moved", 0)
+
+            if (
+                not isinstance(moved, int)
+                or isinstance(moved, bool)
+                or moved < 0
+                or moved > allocated
+            ):
+                moved = 0
+
+            if moved > 0:
+                remaining -= moved
+
+                self.log(
+                    "Output transferred: " + str(moved) +
+                    " forage to " + destination_id
+                )
+
+            if (
+                not result.get("success", False)
+                or moved != allocated
+            ):
+                all_transferred = False
+
+                self.log(
+                    "Output transfer incomplete: " +
+                    str(result.get("status")) +
+                    " moved=" + str(moved) +
+                    " requested=" + str(allocated)
+                )
+
+        if remaining > 0:
             self.log(
-                "Output transferred: " + str(before - after) +
-                " forage to " + destination_id
+                "Output transfer remaining: " + str(remaining)
             )
-            return True
+            return False
 
-        self.log(
-            "Output transfer failed: " + str(result.get("status"))
-        )
-        return False
+        return all_transferred
 
     def ensure_output_space(self, required_space, outpost_id):
         capacity = self.machine.output.capacity()
