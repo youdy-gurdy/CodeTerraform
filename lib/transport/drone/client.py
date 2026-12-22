@@ -1,9 +1,9 @@
-
 # ==========================================
-# DRONE CLIENT v1.0
+# DRONE CLIENT v1.1
 #
 # DESIGN:
 # - Request permission before unloading at a Depot.
+# - Retry unload requests while the Depot is busy.
 # - Ignore unrelated responses on the shared Drone channel.
 # - Validate the matching Depot response.
 # - Execute the caller's unload operation.
@@ -142,9 +142,36 @@ def unload_with_permission(
 
         if permission_status == "denied":
 
+            denial_message = permission.get("message", "")
+
+            if denial_message == "Depot is busy":
+
+                print(
+                    "DEPOT UNLOAD: DEPOT BUSY, RETRYING IN",
+                    poll_interval,
+                    "SECONDS"
+                )
+
+                sleep(poll_interval)
+
+                request = send_unload_request(
+                    comms,
+                    depot_id,
+                    drone
+                )
+
+                if not request.get("success"):
+                    print(
+                        "DEPOT UNLOAD REQUEST FAILED:",
+                        request.get("status")
+                    )
+                    return False
+
+                continue
+
             print(
                 "DEPOT UNLOAD DENIED:",
-                permission.get("message", "")
+                denial_message
             )
             return False
 

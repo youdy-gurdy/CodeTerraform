@@ -1,4 +1,3 @@
-
 # ============================================================
 # BIO REAGENT COURIER v1.0
 #
@@ -11,6 +10,7 @@
 # - Load each supplied reagent before requesting the next.
 # - Deliver all loaded reagents to one biome Outpost.
 # - Confirm automatic Depot-to-Warehouse delivery.
+# - Recover existing cargo at Home Depot on startup.
 # - Recharge and repeat.
 # ============================================================
 
@@ -42,8 +42,8 @@ from transport.drone.status import is_stalled
 # CONFIGURATION
 # ============================================================
 
-STOCK_THRESHOLD = 50
-REPLENISH_QUANTITY = 50
+STOCK_THRESHOLD = 100
+REPLENISH_QUANTITY = 100
 
 DRONE_STATION_TYPES = (
     "drone_station",
@@ -356,8 +356,6 @@ def select_destination(counts, home_outpost_id):
                 0
             )
 
-            # Do not select a reagent that cannot currently
-            # be supplied from the Home Warehouse.
             if home_stock <= 0:
                 continue
 
@@ -857,55 +855,86 @@ def request_and_load_reagent(
 # MATERIAL UNLOADING
 # ============================================================
 
-def unload_reagent(drone, item_id):
+def unload_reagent_batch(drone, item_id, result):
+
+    result["called"] = True
+
+    remaining = cargo.count(
+        drone,
+        item_id
+    )
+
+    if remaining <= 0:
+        result["moved"] = 0
+        return True
+
+    moved = cargo.unload(
+        drone,
+        item_id,
+        remaining
+    )
+
+    result["moved"] = moved
+
+    after = cargo.count(
+        drone,
+        item_id
+    )
+
+    print(
+        "REAGENT UNLOAD BATCH:",
+        item_id,
+        "MOVED:",
+        moved,
+        "REMAINING:",
+        after
+    )
+
+    # A partial unload is a successful batch.
+    # The Depot lock must be released before the
+    # next batch so automatic delivery can run.
+    return moved > 0
+
+
+def wait_for_depot_output_empty(
+    drone,
+    station
+):
+
+    drone.set_status(
+        "Waiting for Depot automatic delivery"
+    )
 
     while True:
 
-        remaining = cargo.count(
-            drone,
-            item_id
-        )
-
-        if remaining <= 0:
-            return True
-
-        moved = cargo.unload(
-            drone,
-            item_id,
-            remaining
-        )
-
-        after = cargo.count(
-            drone,
-            item_id
-        )
-
-        if after <= 0:
-            return True
-
-        if moved <= 0 or after >= remaining:
+        if is_stalled(drone):
 
             print(
-                "REAGENT UNLOAD MADE NO PROGRESS:",
-                item_id,
-                "REMAINING:",
-                after
+                "DEPOT OUTPUT WAIT STOPPED:",
+                drone.status()
             )
 
             return False
 
+        try:
+            stacks = station.output.stacks()
 
-def unload_all_reagents(drone):
+        except Exception as error:
 
-    for item_id in REAGENT_IDS:
+            print(
+                "DEPOT OUTPUT CHECK FAILED:",
+                str(error)
+            )
 
-        if not unload_reagent(
-            drone,
-            item_id
-        ):
-            return False
+            sleep(POLL_INTERVAL)
+            continue
 
-    return True
+        if not stacks:
+
+            print("DEPOT OUTPUT EMPTY")
+            return True
+
+        sleep(POLL_INTERVAL)
 
 
 # ============================================================
@@ -994,78 +1023,209 @@ def deliver_reagents(
             amount
         )
 
-    # Record destination warehouse stock before unloading.
-    counts = get_warehouse_counts([
-        destination_outpost_id
-    ])
-
-    if counts is None:
-
-        print(
-            "DESTINATION WAREHOUSE CHECK FAILED:",
-            destination_outpost_id
-        )
-
-        return False
-
-    previous_stocks = {}
-
+    # Process one successful unload batch per Depot
+    # permission. Releasing the lock between batches
+    # allows the Depot Controller to deliver its output
+    # to the Warehouse before the Drone docks again.
     for item_id, amount in loaded_reagents:
 
-        previous_stocks[item_id] = counts[
-            destination_outpost_id
-        ].get(item_id, 0)
+        while cargo.count(drone, item_id) > 0:
 
-    if not navigation.travel_to_station(
-        drone,
-        destination_station.id,
-        THROTTLE,
-        POLL_INTERVAL
-    ):
+            if is_stalled(drone):
+
+                print(
+                    "REAGENT DELIVERY STOPPED:",
+                    drone.status()
+                )
+
+                return False
+
+            counts = get_warehouse_counts([
+                destination_outpost_id
+            ])
+
+            if counts is None:
+
+                print(
+                    "DESTINATION WAREHOUSE CHECK FAILED:",
+                    destination_outpost_id
+                )
+
+                return False
+
+            previous_stock = counts[
+                destination_outpost_id
+            ].get(item_id, 0)
+
+            if not navigation.travel_to_station(
+                drone,
+                destination_station.id,
+                THROTTLE,
+                POLL_INTERVAL
+            ):
+
+                print(
+                    "DESTINATION STATION TRAVEL FAILED:",
+                    destination_station.id,
+                    drone.status()
+                )
+
+                return False
+
+            print(
+                "DESTINATION STATION ARRIVED:",
+                destination_station.id
+            )
+
+            batch_result = {
+                "called": False,
+                "moved": 0,
+            }
+
+            drone.set_status(
+                "Waiting for reagent Depot unload permission"
+            )
+
+            permission_result = client.unload_with_permission(
+                drone,
+                destination_station.id,
+                lambda: unload_reagent_batch(
+                    drone,
+                    item_id,
+                    batch_result
+                ),
+                POLL_INTERVAL
+            )
+
+            if not batch_result["called"]:
+
+                print(
+                    "REAGENT DEPOT UNLOAD PERMISSION FAILED:",
+                    item_id
+                )
+
+                return False
+
+            if batch_result["moved"] > 0:
+
+                if not permission_result:
+
+                    print(
+                        "REAGENT UNLOAD COMPLETION FAILED:",
+                        item_id,
+                        "MOVED:",
+                        batch_result["moved"]
+                    )
+
+                    return False
+
+                if not wait_for_warehouse_delivery(
+                    drone,
+                    destination_outpost_id,
+                    item_id,
+                    previous_stock,
+                    batch_result["moved"]
+                ):
+                    return False
+
+            else:
+
+                print(
+                    "REAGENT UNLOAD BLOCKED:",
+                    item_id,
+                    "WAITING FOR DEPOT OUTPUT TO CLEAR"
+                )
+
+                # The unload callback ran but the Depot
+                # accepted no cargo (for example target_full).
+                # The client releases the lock and undocks;
+                # wait for automatic delivery before retrying.
+                if drone.current_station() != "":
+
+                    if not navigation.undock(
+                        drone,
+                        POLL_INTERVAL
+                    ):
+                        print(
+                            "DEPOT UNDOCK FAILED:",
+                            drone.status()
+                        )
+                        return False
+
+            if not wait_for_depot_output_empty(
+                drone,
+                destination_station
+            ):
+                return False
+
+            if batch_result["moved"] <= 0:
+                sleep(POLL_INTERVAL)
 
         print(
-            "DESTINATION STATION TRAVEL FAILED:",
-            destination_station.id,
-            drone.status()
+            "REAGENT DELIVERY COMPLETED:",
+            item_id
         )
 
-        return False
+    if cargo.total_count(drone) > 0:
 
-    print(
-        "DESTINATION STATION ARRIVED:",
-        destination_station.id
-    )
-
-    drone.set_status(
-        "Waiting for reagent Depot unload permission"
-    )
-
-    result = client.unload_with_permission(
-        drone,
-        destination_station.id,
-        lambda: unload_all_reagents(drone),
-        POLL_INTERVAL
-    )
-
-    if not result:
-
-        print("REAGENT DELIVERY FAILED")
+        print(
+            "UNEXPECTED REMAINING CARGO:",
+            cargo.items(drone)
+        )
 
         return False
 
     print("REAGENT DEPOT UNLOAD COMPLETED")
 
-    # Confirm each reagent reached the Warehouse.
-    for item_id, amount in loaded_reagents:
+    return True
 
-        if not wait_for_warehouse_delivery(
-            drone,
-            destination_outpost_id,
-            item_id,
-            previous_stocks[item_id],
-            amount
-        ):
-            return False
+
+# ============================================================
+# STARTUP RECOVERY
+# ============================================================
+
+def recover_existing_cargo(
+    drone,
+    home_outpost_id,
+    home_station
+):
+
+    existing_cargo = cargo.items(drone)
+
+    if not existing_cargo:
+        print("STARTUP CARGO: EMPTY")
+        return True
+
+    print(
+        "STARTUP CARGO RECOVERY:",
+        existing_cargo
+    )
+
+    print("RECOVERY DESTINATION:", home_station.id)
+
+    # Reuse the normal Depot unload and Warehouse
+    # confirmation flow to return leftover reagents.
+    if not deliver_reagents(
+        drone,
+        home_outpost_id,
+        home_station
+    ):
+
+        print("STARTUP CARGO RECOVERY FAILED")
+        return False
+
+    remaining_cargo = cargo.items(drone)
+
+    if remaining_cargo:
+
+        print(
+            "STARTUP CARGO RECOVERY INCOMPLETE:",
+            remaining_cargo
+        )
+
+        return False
+
+    print("STARTUP CARGO RECOVERY COMPLETED")
 
     return True
 
@@ -1126,16 +1286,17 @@ def run(drone):
 
         return
 
-    if cargo.items(drone):
+    # ------------------------------------------
+    # Recover cargo left from the previous run.
+    # ------------------------------------------
 
-        print(
-            "UNEXPECTED EXISTING CARGO:",
-            cargo.items(drone)
-        )
+    if not recover_existing_cargo(
+        drone,
+        home_outpost_id,
+        home_station
+    ):
 
-        print(
-            "EMPTY THE DRONE CARGO BEFORE STARTING"
-        )
+        print("STARTUP RECOVERY FAILED - STOPPING")
 
         return
 
@@ -1279,8 +1440,6 @@ def run(drone):
 
             return
 
-        # The selected destination may no longer
-        # be the lowest-stock Outpost.
         current_destination = select_destination(
             counts,
             home_outpost_id
@@ -1400,8 +1559,6 @@ def run(drone):
 
             if loaded == 0:
 
-                # This reagent could not be supplied.
-                # Try the next selected reagent.
                 continue
 
             print(
