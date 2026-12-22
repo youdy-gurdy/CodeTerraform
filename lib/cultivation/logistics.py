@@ -89,23 +89,56 @@ class CropAutomatorLogistics:
 
         return result
 
-    @staticmethod
-    def get_terraformer_ids(snapshot, outpost_id):
+    def get_terraformer_ids(self, outpost_id):
+        network = get_component("outpost_network")
+
+        if network is None:
+            self.log("Terraformer discovery failed: Outpost Network not found")
+            return []
+
+        try:
+            outposts = network.outposts()
+        except Exception as error:
+            self.log("Terraformer discovery failed: " + str(error))
+            return []
+
+        outpost = None
+
+        for reference in outposts:
+            if reference.id == outpost_id:
+                outpost = reference
+                break
+
+        if outpost is None:
+            self.log(
+                "Terraformer discovery failed: Outpost not found: "
+                + str(outpost_id)
+            )
+            return []
+
+        try:
+            terraformers = outpost.buildings("plant_terraformer")
+        except Exception as error:
+            self.log(
+                "Terraformer query failed: "
+                + str(outpost_id)
+                + " "
+                + str(error)
+            )
+            return []
+
         result = []
 
-        for equipment in snapshot.get("equipment", []):
-            if equipment.get("outpost_id") != outpost_id:
-                continue
+        for terraformer in terraformers:
+            if terraformer.id:
+                result.append(terraformer.id)
 
-            equipment_type = equipment.get("type", "")
-
-            if "terraformer" not in equipment_type:
-                continue
-
-            equipment_id = equipment.get("id")
-
-            if equipment_id:
-                result.append(equipment_id)
+        self.log(
+            "Terraformers found: "
+            + str(len(result))
+            + " at "
+            + str(outpost_id)
+        )
 
         return result
 
@@ -243,9 +276,7 @@ class CropAutomatorLogistics:
 
         return all_required_success
 
-    def transfer_output_to_terraformers(
-        self, snapshot, outpost_id
-    ):
+    def transfer_output_to_terraformers(self, outpost_id):
         remaining = self.get_slot_item_count(
             self.machine.output,
             "forage"
@@ -254,10 +285,7 @@ class CropAutomatorLogistics:
         if remaining <= 0:
             return 0
 
-        terraformer_ids = self.get_terraformer_ids(
-            snapshot,
-            outpost_id
-        )
+        terraformer_ids = self.get_terraformer_ids(outpost_id)
 
         for terraformer_id in terraformer_ids:
             if remaining <= 0:
@@ -383,7 +411,6 @@ class CropAutomatorLogistics:
             return False
 
         remaining = self.transfer_output_to_terraformers(
-            snapshot,
             outpost_id
         )
 
