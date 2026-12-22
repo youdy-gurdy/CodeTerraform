@@ -1,5 +1,5 @@
 # ==========================================
-# CONSTRUCTION POWER v1.4
+# CONSTRUCTION POWER v1.5
 # Battery-aware route planning and recovery
 # ==========================================
 
@@ -151,8 +151,6 @@ def can_complete_next_leg(
         base_y
     )
 
-    # Conservative round-trip estimate using the current position
-    # as an intermediate point.
     required_distance = (
         outbound_distance * 2
         + current_return_distance
@@ -206,13 +204,32 @@ def recover_battery(
         pioneer
     )
 
+    print(
+        "Emergency return distance:",
+        round(return_distance, 2)
+    )
+
+    print(
+        "Estimated return energy:",
+        round(return_energy, 2),
+        "Wh"
+    )
+
+    print(
+        "Available battery:",
+        round(current_wh, 2),
+        "Wh"
+    )
+
     if current_wh < return_energy:
 
-        print("Battery recovery failed: insufficient return energy")
-        print("Required:", round(return_energy, 2))
-        print("Available:", round(current_wh, 2))
+        print(
+            "WARNING: Estimated return energy exceeds battery."
+        )
 
-        return False
+        print(
+            "Attempting emergency return anyway."
+        )
 
     if not return_to_base(
         pioneer,
