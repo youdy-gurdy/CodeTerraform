@@ -651,10 +651,49 @@ def route_extracted_sample(
         )
 
     # --------------------------------------
-    # Geothermal: DNA Sequencer
+    # Geothermal: DNA Sequencer only when
+    # the active order requires gene editing.
     # --------------------------------------
 
     if biome == "geothermal":
+
+        order = exchange.active_order()
+
+        if order is None:
+            return "no_active_order"
+
+        remaining = get_remaining_requirements(order)
+
+        if remaining.get(fragment_id, 0) <= 0:
+            return "fragment_not_required"
+
+        required_genes = getattr(
+            order,
+            "required_genes",
+            None
+        )
+
+        target_genes = None
+
+        if isinstance(required_genes, dict):
+            genes = required_genes.get(fragment_id)
+
+            if isinstance(genes, (list, tuple)) and genes:
+                target_genes = genes
+
+        if target_genes is None:
+
+            print(
+                "GEOTHERMAL SAMPLE ROUTE:",
+                fragment_id,
+                "-> BIO EXCHANGE (NO GENE REQUIREMENT)"
+            )
+
+            return transfer_output(
+                lab,
+                exchange,
+                fragment_id
+            )
 
         if dna_sequencer is None:
             return "dna_sequencer_unavailable"
@@ -662,7 +701,9 @@ def route_extracted_sample(
         print(
             "GEOTHERMAL SAMPLE ROUTE:",
             fragment_id,
-            "-> DNA SEQUENCER"
+            "-> DNA SEQUENCER",
+            "TARGET GENES:",
+            target_genes
         )
 
         return transfer_output(
@@ -1040,10 +1081,8 @@ def select_fragment_to_collect(
             fragment_id,
             "ORDER REMAINING:",
             remaining,
-            "PENDING:",
-            pending,
-            "NEEDED:",
-            needed
+            "PENDING:", pending,
+            "NEEDED:", needed
         )
 
         if needed > 0:
@@ -1186,16 +1225,10 @@ def run(
 
     elif biome == "geothermal":
 
-        if dna_sequencer is None:
-
-            lab.set_status(
-                "DNA Sequencer unavailable",
-                "error"
-            )
-
-            return
-
-        if dna_sequencer.outpost.id != lab.outpost.id:
+        if (
+            dna_sequencer is not None
+            and dna_sequencer.outpost.id != lab.outpost.id
+        ):
 
             lab.set_status(
                 "DNA Sequencer outpost mismatch",
