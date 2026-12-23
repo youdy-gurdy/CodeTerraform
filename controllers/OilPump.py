@@ -7,7 +7,7 @@
 # - Stop pumping when the storage tank is sufficiently full.
 # ==========================================
 
-TANK_ID = "liquid_tank_5"
+TANK_ID = "bulk_liquid_reservoir_12"
 
 PUMP_THROTTLE = 1.0
 
@@ -23,7 +23,10 @@ POLL_INTERVAL = 5
 
 tank = get_component(TANK_ID)
 
-tank.liquid_in.connect(self.id)
+connection = self.oil_out.connect(TANK_ID)
+
+if connection.status != "ok":
+    raise Exception("Oil output connection failed")
 
 pumping = False
 
