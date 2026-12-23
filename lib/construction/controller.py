@@ -589,16 +589,6 @@ def run(
 
     print("Base coordinates:", base_x, base_y)
 
-    if not recover_battery(
-        pioneer,
-        outpost_id,
-        base_x,
-        base_y
-    ):
-
-        print("Construction aborted: initial battery recovery failed")
-        return False
-
     print("Returning existing cargo to base")
 
     if not return_cargo_to_base(
@@ -609,6 +599,16 @@ def run(
     ):
 
         print("Construction aborted: existing cargo could not be returned")
+        return False
+
+    if not recover_battery(
+        pioneer,
+        outpost_id,
+        base_x,
+        base_y
+    ):
+
+        print("Construction aborted: initial battery recovery failed")
         return False
 
     jobs = collect_pending_jobs(
