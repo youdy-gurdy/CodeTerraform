@@ -375,11 +375,26 @@ class FabricatorAdapter(BaseMachineAdapter):
         outpost = self.machine.outpost
         water_tank_ids = []
 
-        for ref in outpost.buildings("liquid_tank"):
-            tank = get_component(ref.id)
+        for building_type in (
+            "bulk_liquid_reservoir",
+            "liquid_tank",
+        ):
+            for ref in outpost.buildings(building_type):
+                if ref.id in water_tank_ids:
+                    continue
 
-            if tank.fluid() == "water":
-                water_tank_ids.append(ref.id)
+                tank = get_component(ref.id)
+
+                if tank is None:
+                    continue
+
+                try:
+                    fluid = tank.fluid()
+                except Exception:
+                    continue
+
+                if fluid == "water":
+                    water_tank_ids.append(ref.id)
 
         connected_id = self.machine.water_in.connected_id()
 
@@ -459,11 +474,26 @@ class FabricatorAdapter(BaseMachineAdapter):
         outpost = self.machine.outpost
         oil_tank_ids = []
 
-        for ref in outpost.buildings("liquid_tank"):
-            tank = get_component(ref.id)
+        for building_type in (
+            "bulk_liquid_reservoir",
+            "liquid_tank",
+        ):
+            for ref in outpost.buildings(building_type):
+                if ref.id in oil_tank_ids:
+                    continue
 
-            if tank.fluid() == "oil":
-                oil_tank_ids.append(ref.id)
+                tank = get_component(ref.id)
+
+                if tank is None:
+                    continue
+
+                try:
+                    fluid = tank.fluid()
+                except Exception:
+                    continue
+
+                if fluid == "oil":
+                    oil_tank_ids.append(ref.id)
 
         connected_id = self.machine.oil_in.connected_id()
 
