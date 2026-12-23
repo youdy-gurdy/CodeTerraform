@@ -19,6 +19,7 @@ MIN_SALT = 10
 POLL_INTERVAL = 60
 TRAVEL_THROTTLE = 1.0
 BATTERY_MARGIN = 20
+DELIVERY_RETRY_INTERVAL = 3
 
 
 def distance_between(x1, y1, x2, y2):
@@ -307,7 +308,11 @@ def return_and_deliver(pioneer, outpost_id):
 
     print("Delivering all cargo")
 
-    if not unload_cargo(pioneer, outpost_id):
+    if not unload_cargo(
+        pioneer,
+        outpost_id,
+        retry_interval=DELIVERY_RETRY_INTERVAL
+    ):
         print("Cargo delivery failed")
         return False
 

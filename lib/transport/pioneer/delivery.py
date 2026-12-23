@@ -8,7 +8,11 @@ from storage.integrations.pioneer import deliver_cargo
 RETRY_INTERVAL = 10
 
 
-def unload_cargo(pioneer, outpost_id):
+def unload_cargo(
+    pioneer,
+    outpost_id,
+    retry_interval=RETRY_INTERVAL
+):
 
     print("Starting Storage Manager delivery")
 
@@ -34,7 +38,7 @@ def unload_cargo(pioneer, outpost_id):
         else:
 
             print("Delivery failed:", result.get("status"))
-            print("Retrying in", RETRY_INTERVAL, "seconds")
-            sleep(RETRY_INTERVAL)
+            print("Retrying in", retry_interval, "seconds")
+            sleep(retry_interval)
 
     return True
