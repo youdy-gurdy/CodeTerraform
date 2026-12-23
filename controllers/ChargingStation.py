@@ -34,6 +34,32 @@ def manage_charging(station):
         ):
             continue
 
+        # Do not start charging while a vehicle
+        # still has cargo waiting for delivery.
+
+        vehicle = get_component(vehicle_id)
+
+        if vehicle is not None:
+
+            try:
+
+                cargo_count = vehicle.cargo.count()
+
+            except Exception:
+
+                cargo_count = 0
+
+            if cargo_count > 0:
+
+                print(
+                    "Charging postponed:",
+                    vehicle_id,
+                    "Undelivered cargo:",
+                    cargo_count
+                )
+
+                continue
+
         result = station.charge(
             vehicle_id,
             TARGET_LEVEL
