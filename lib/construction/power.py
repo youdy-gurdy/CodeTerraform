@@ -1,9 +1,8 @@
 # ==========================================
-# CONSTRUCTION POWER v1.7
+# CONSTRUCTION POWER v1.8
 # Battery recovery and route energy estimation
 # ==========================================
 
-from transport.pioneer.power import swap_batteries
 from transport.pioneer.navigation import (
     get_drive_energy_per_meter,
 )
@@ -17,6 +16,7 @@ from .navigation import (
 
 BATTERY_MARGIN = 20
 MAX_RETURN_RECOVERIES = 2
+CHARGE_POLL_INTERVAL = 5
 
 
 def get_required_energy(distance, pioneer):
@@ -251,6 +251,129 @@ def log_energy_analysis(
     )
 
 
+def charge_battery(pioneer, outpost_id):
+
+    print("=== BATTERY CHARGING ===")
+
+    outpost = get_component(outpost_id)
+
+    if outpost is None:
+
+        print("Battery charging failed: Outpost unavailable")
+        return False
+
+    station_refs = outpost.buildings(
+        "charging_station"
+    )
+
+    if not station_refs:
+
+        print("Battery charging failed: No charging station found")
+        return False
+
+    station_ids = []
+
+    for ref in station_refs:
+
+        if (
+            hasattr(ref, "id")
+            and isinstance(ref.id, str)
+            and ref.id
+            and ref.id not in station_ids
+        ):
+
+            station_ids.append(ref.id)
+
+    if not station_ids:
+
+        print("Battery charging failed: No valid station IDs")
+        return False
+
+    print("Available charging stations:", station_ids)
+
+    docked = False
+
+    for station_id in station_ids:
+
+        print("Docking at Charging Station:", station_id)
+
+        try:
+
+            result = pioneer.dock(station_id)
+
+        except Exception as error:
+
+            print(
+                "Docking failed:",
+                station_id,
+                str(error)
+            )
+
+            continue
+
+        if result is None:
+
+            print(
+                "Docking failed:",
+                station_id,
+                "No result returned"
+            )
+
+            continue
+
+        if result.status != "ok":
+
+            print(
+                "Docking rejected:",
+                station_id,
+                result.status,
+                result.message
+            )
+
+            continue
+
+        print("Docking successful:", station_id)
+        docked = True
+        break
+
+    if not docked:
+
+        print("Battery charging failed: Could not dock")
+        return False
+
+    start_wh = pioneer.battery.wh()
+    capacity_wh = pioneer.battery.capacity()
+
+    print(
+        "Charging started:",
+        round(start_wh, 2),
+        "/",
+        round(capacity_wh, 2),
+        "Wh"
+    )
+
+    while pioneer.battery.wh() < pioneer.battery.capacity():
+
+        sleep(CHARGE_POLL_INTERVAL)
+
+    final_wh = pioneer.battery.wh()
+
+    if final_wh < pioneer.battery.capacity():
+
+        print("Battery charging incomplete")
+        return False
+
+    print(
+        "Charging completed:",
+        round(final_wh, 2),
+        "/",
+        round(pioneer.battery.capacity(), 2),
+        "Wh"
+    )
+
+    return True
+
+
 def recover_battery(
     pioneer,
     outpost_id,
@@ -351,12 +474,10 @@ def recover_battery(
         energy_per_meter
     )
 
-    result = swap_batteries(
+    if not charge_battery(
         pioneer,
         outpost_id
-    )
-
-    if not result:
+    ):
 
         print("Battery recovery failed")
         return False
