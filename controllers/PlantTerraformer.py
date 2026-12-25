@@ -1,6 +1,6 @@
 # ==========================================
 # PLANT TERRAFORMER
-# AUTOMATIC MATERIAL SUPPLY v1.3
+# AUTOMATIC MATERIAL SUPPLY v1.4
 #
 # DESIGN:
 # - Supply Terraformer from Warehouses in the same Outpost.
@@ -17,6 +17,11 @@ from storage.logistics.transfer import execute_transfer
 
 CHECK_INTERVAL = 30
 
+WATER_TANK_TYPES = (
+    "liquid_tank",
+    "bulk_liquid_reservoir"
+)
+
 
 def set_terraformer_status(message, level="info"):
 
@@ -32,15 +37,20 @@ def ensure_water_connection():
         outpost = self.outpost
         water_tank_ids = []
 
-        for ref in outpost.buildings("liquid_tank"):
+        for tank_type in WATER_TANK_TYPES:
 
-            tank = get_component(ref.id)
+            for ref in outpost.buildings(tank_type):
 
-            if tank is None:
-                continue
+                tank = get_component(ref.id)
 
-            if tank.fluid() == "water":
-                water_tank_ids.append(ref.id)
+                if tank is None:
+                    continue
+
+                if tank.fluid() != "water":
+                    continue
+
+                if ref.id not in water_tank_ids:
+                    water_tank_ids.append(ref.id)
 
         connected_id = self.water_in.connected_id()
 
