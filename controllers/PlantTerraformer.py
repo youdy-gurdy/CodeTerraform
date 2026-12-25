@@ -3,9 +3,8 @@
 # AUTOMATIC MATERIAL SUPPLY v1.4
 #
 # DESIGN:
-# - Supply Terraformer from Warehouses in the same Outpost.
+# - Supply non-forage materials from Warehouses in the same Outpost.
 # - Use Storage Manager for all item transfers.
-# - Supply materials according to current batch requirements.
 # - Support fertilizer tiers without hardcoded item IDs.
 # - Automatically connect a local Water Tank.
 # - Keep Terraformer enabled while materials are available.
@@ -465,17 +464,8 @@ def supply_batch():
 
     all_supplied = True
 
-    # Forage
-    forage_required = requirements.get("forage", 0)
-
-    if forage_required > 0:
-
-        if not supply_normal_material(
-            warehouses,
-            "forage",
-            forage_required
-        ):
-            all_supplied = False
+    # Forage is supplied locally by the Crop Automator.
+    # Never withdraw forage from Warehouses here.
 
     # Salt
     salt_required = requirements.get("salt", 0)
