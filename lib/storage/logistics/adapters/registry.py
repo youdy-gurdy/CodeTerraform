@@ -32,6 +32,7 @@ from .destinations import (
     BioExchangeDestinationAdapter,
     WarehouseDestinationAdapter,
 )
+from .bio_caster import BioCasterDestinationAdapter
 
 
 SOURCE_ADAPTERS = [
@@ -73,6 +74,7 @@ DESTINATION_ADAPTERS = [
     DroneStationDestinationAdapter(),
     BioLabDestinationAdapter(),
     BioExchangeDestinationAdapter(),
+    BioCasterDestinationAdapter(),
     WarehouseDestinationAdapter(),
 ]
 

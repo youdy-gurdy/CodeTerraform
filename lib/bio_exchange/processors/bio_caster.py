@@ -3,11 +3,9 @@
 # VOLCANIC BIO EXCHANGE PROCESSING
 #
 # - Use the recipe selected by Bio Lab.
-# - Expose the selected recipe's raw fragment
-#   through required_fragment().
-# - Load raw fragments from Bio Lab input.
-# - Load exact recipe materials from local
-#   warehouses.
+# - Load one raw fragment from Bio Lab input.
+# - Load exact recipe materials through
+#   Storage Manager.
 # - Automatically connect local steam and
 #   water tanks.
 # - Cast and deliver forged fragments to
@@ -15,6 +13,7 @@
 # ==========================================
 
 from storage.core.query import get_outposts_snapshot
+from storage.logistics.transfer import execute_transfer
 
 
 # ==========================================
@@ -137,35 +136,73 @@ def get_warehouse_item_count(
     return total
 
 
-def get_input_item_count(caster, item_id):
+# ==========================================
+# SIGNAL BUS RECIPE COMMAND
+# ==========================================
 
-    try:
+def process_recipe_command(caster, comms, command):
 
-        return get_fragment_count(
-            caster.input.stacks(),
-            item_id
+    if not isinstance(command, dict):
+        return
+
+    request_id = command.get("request_id")
+    recipe_id = command.get("recipe_id")
+    reply_channel = command.get("reply_channel")
+
+    if not request_id or not recipe_id or not reply_channel:
+        print("INVALID CASTER RECIPE REQUEST")
+        return
+
+    print(
+        "CASTER RECIPE REQUEST:",
+        recipe_id,
+        "REQUEST ID:",
+        request_id
+    )
+
+    status = "ok"
+
+    if caster.fragment() is not None:
+
+        status = "chamber_busy"
+
+    elif caster.recipe() != recipe_id:
+
+        result = caster.set_recipe(recipe_id)
+        status = result.status
+
+    if (
+        status == "ok"
+        and caster.recipe() != recipe_id
+    ):
+        status = "recipe_verification_failed"
+
+    response = {
+        "request_id": request_id,
+        "caster_id": caster.id,
+        "recipe_id": recipe_id,
+        "status": status,
+    }
+
+    sent = comms.send(
+        reply_channel,
+        response
+    )
+
+    if get_value(sent, "status") != "ok":
+
+        print(
+            "CASTER RECIPE RESULT SEND FAILED:",
+            get_value(sent, "message", "")
         )
 
-    except Exception:
-        return 0
+    else:
 
-
-def get_material_count(caster, item_id):
-
-    try:
-
-        materials = caster.materials()
-
-        if not isinstance(materials, dict):
-            return 0
-
-        return materials.get(
-            item_id,
-            0
+        print(
+            "CASTER RECIPE RESULT:",
+            recipe_id,
+            status
         )
-
-    except Exception:
-        return 0
 
 
 # ==========================================
@@ -207,104 +244,121 @@ def resolve_exchange(caster):
 # FLUID CONNECTIONS
 # ==========================================
 
-def connect_steam(caster):
+def connect_fluid(
+    caster,
+    input_port,
+    building_types,
+    fluid_id,
+    label
+):
+
+    valid_tank_ids = []
+
+    for building_type in building_types:
+
+        try:
+
+            refs = caster.outpost.buildings(
+                building_type
+            )
+
+        except Exception:
+            continue
+
+        for ref in refs:
+
+            tank = get_component(ref.id)
+
+            if tank is None:
+                continue
+
+            try:
+
+                if tank.fluid() != fluid_id:
+                    continue
+
+            except Exception:
+                continue
+
+            if tank.id not in valid_tank_ids:
+                valid_tank_ids.append(tank.id)
 
     try:
 
-        connected_id = caster.steam_in.connected_id()
+        connected_id = input_port.connected_id()
 
-        if connected_id:
+        if connected_id in valid_tank_ids:
             return "connected"
 
     except Exception:
         pass
 
-    refs = caster.outpost.buildings(
-        "gas_tank"
-    )
+    for tank_id in valid_tank_ids:
 
-    for ref in refs:
+        try:
 
-        tank = get_component(ref.id)
+            result = input_port.connect(
+                tank_id
+            )
 
-        if tank is None:
+        except Exception:
+            continue
+
+        if get_value(result, "status") != "ok":
             continue
 
         try:
 
-            if tank.fluid() != "steam":
+            if input_port.connected_id() != tank_id:
                 continue
 
         except Exception:
             continue
 
-        result = caster.steam_in.connect(
-            tank.id
+        print(
+            label + " SOURCE CONNECTED:",
+            tank_id
         )
 
-        if (
-            result.status == "ok"
-            and caster.steam_in.connected_id() == tank.id
-        ):
+        return "connected"
 
-            print(
-                "STEAM SOURCE CONNECTED:",
-                tank.id
-            )
+    return label.lower() + "_source_unavailable"
 
-            return "connected"
 
-    return "steam_source_unavailable"
+def connect_steam(caster):
+
+    return connect_fluid(
+        caster,
+        caster.steam_in,
+        ("gas_tank",),
+        "steam",
+        "STEAM"
+    )
 
 
 def connect_water(caster):
 
-    try:
-
-        connected_id = caster.water_in.connected_id()
-
-        if connected_id:
-            return "connected"
-
-    except Exception:
-        pass
-
-    refs = caster.outpost.buildings(
-        "liquid_tank"
+    return connect_fluid(
+        caster,
+        caster.water_in,
+        (
+            "liquid_tank",
+            "bulk_liquid_reservoir",
+        ),
+        "water",
+        "WATER"
     )
 
-    for ref in refs:
 
-        tank = get_component(ref.id)
+def maintain_fluid_connections(caster):
 
-        if tank is None:
-            continue
+    steam_status = connect_steam(caster)
+    water_status = connect_water(caster)
 
-        try:
-
-            if tank.fluid() != "water":
-                continue
-
-        except Exception:
-            continue
-
-        result = caster.water_in.connect(
-            tank.id
-        )
-
-        if (
-            result.status == "ok"
-            and caster.water_in.connected_id() == tank.id
-        ):
-
-            print(
-                "WATER SOURCE CONNECTED:",
-                tank.id
-            )
-
-            return "connected"
-
-    return "water_source_unavailable"
+    return (
+        steam_status,
+        water_status
+    )
 
 
 # ==========================================
@@ -391,33 +445,39 @@ def load_raw_fragment(caster):
         if stack.count <= 0:
             continue
 
-        properties = stack.properties or {}
+        properties = stack.properties
 
-        if properties.get("forged", False):
+        if (
+            properties is not None
+            and properties.get("forged", False)
+        ):
             continue
 
         print("------------------------------------------")
         print("RAW FRAGMENT:", stack.id)
-        print("RAW PROPERTIES:", stack.properties)
+        print("RAW PROPERTIES:", properties)
 
-        result = caster.load(
+        # load() pulls the raw fragment directly from input.
+        # Do not call input.take() before this operation.
+        load_result = caster.load(
             stack.id,
-            stack.properties,
+            properties,
             "exact"
         )
 
         print(
             "RAW FRAGMENT LOAD:",
-            result.status
+            load_result.status
         )
 
-        return result.status
+        return load_result.status
 
     return "required_fragment_not_in_input"
 
 
 # ==========================================
 # MATERIAL LOADING
+# STORAGE MANAGER
 # ==========================================
 
 def load_required_materials(caster):
@@ -426,22 +486,6 @@ def load_required_materials(caster):
 
     if not isinstance(required, dict):
         return "invalid_required_materials"
-
-    warehouses = get_local_warehouses(
-        caster
-    )
-
-    if not warehouses:
-        return "warehouse_unavailable"
-
-    current = caster.materials()
-
-    if not isinstance(current, dict):
-        return "invalid_material_state"
-
-    # --------------------------------------
-    # Check availability before transferring.
-    # --------------------------------------
 
     for item_id, quantity in required.items():
 
@@ -452,129 +496,348 @@ def load_required_materials(caster):
         ):
             return "invalid_material_quantity"
 
-        loaded = current.get(item_id, 0)
+    try:
+        chamber_materials = caster.materials()
+        input_stacks = caster.input.stacks()
+    except Exception as error:
 
-        needed = quantity - loaded
-
-        if needed <= 0:
-            continue
-
-        available = get_warehouse_item_count(
-            warehouses,
-            item_id
+        print(
+            "CASTER MATERIAL STATE READ FAILED:",
+            str(error)
         )
 
-        if available < needed:
+        return "material_state_read_error"
 
-            print(
-                "MATERIAL UNAVAILABLE:",
-                item_id,
-                "NEEDED:",
-                needed,
-                "AVAILABLE:",
-                available
-            )
+    if not isinstance(chamber_materials, dict):
+        return "invalid_material_state"
 
-            return "material_unavailable"
-
-    # --------------------------------------
-    # Load exact material quantities.
-    # --------------------------------------
+    # Transfer only the amount not already represented by the
+    # crucible state plus the input buffer.
+    buffer_requirements = {}
 
     for item_id, quantity in required.items():
 
-        current = caster.materials()
+        loaded = chamber_materials.get(item_id, 0)
 
-        if not isinstance(current, dict):
+        if (
+            isinstance(loaded, bool)
+            or not isinstance(loaded, int)
+            or loaded < 0
+        ):
             return "invalid_material_state"
 
-        loaded = current.get(item_id, 0)
-        needed = quantity - loaded
+        buffered = get_fragment_count(
+            input_stacks,
+            item_id
+        )
 
-        if needed <= 0:
-            continue
+        missing = max(
+            0,
+            quantity - loaded - buffered
+        )
 
-        remaining = needed
+        buffer_requirements[item_id] = missing
 
-        for warehouse in warehouses:
+        print(
+            "MATERIAL INPUT CHECK:",
+            item_id,
+            "REQUIRED:",
+            quantity,
+            "CRUCIBLE:",
+            loaded,
+            "INPUT:",
+            buffered,
+            "TRANSFER NEEDED:",
+            missing
+        )
 
-            if remaining <= 0:
-                break
+    needs_transfer = any(
+        missing > 0
+        for missing in buffer_requirements.values()
+    )
+
+    warehouses = []
+
+    if needs_transfer:
+
+        warehouses = get_local_warehouses(caster)
+
+        if not warehouses:
+            return "warehouse_unavailable"
+
+        for item_id, missing in buffer_requirements.items():
+
+            if missing <= 0:
+                continue
 
             available = get_warehouse_item_count(
-                [warehouse],
+                warehouses,
                 item_id
             )
 
-            if available <= 0:
+            if available < missing:
+
+                print(
+                    "MATERIAL UNAVAILABLE:",
+                    item_id,
+                    "NEEDED:",
+                    missing,
+                    "AVAILABLE:",
+                    available
+                )
+
+                return "material_unavailable"
+
+        for item_id, missing in buffer_requirements.items():
+
+            remaining = missing
+
+            if remaining <= 0:
                 continue
 
-            transfer_quantity = min(
-                remaining,
-                available
-            )
+            for warehouse in warehouses:
 
-            connection = caster.input.connect(
-                warehouse.id
-            )
+                if remaining <= 0:
+                    break
 
-            if connection.status != "ok":
-                continue
+                available = get_warehouse_item_count(
+                    [warehouse],
+                    item_id
+                )
 
-            if caster.input.connected_id() != warehouse.id:
-                continue
+                if available <= 0:
+                    continue
 
-            result = caster.input.take(
-                item_id,
-                transfer_quantity
-            )
+                transfer_quantity = min(
+                    remaining,
+                    available
+                )
+
+                result = execute_transfer(
+                    warehouse.id,
+                    caster.id,
+                    item_id,
+                    transfer_quantity
+                )
+
+                status = result.get(
+                    "status",
+                    "unknown"
+                )
+
+                print(
+                    "MATERIAL TRANSFER:",
+                    item_id,
+                    "REQUESTED:",
+                    transfer_quantity,
+                    "STATUS:",
+                    status,
+                    "WAREHOUSE:",
+                    warehouse.id
+                )
+
+                if not result.get("success", False):
+
+                    print(
+                        "MATERIAL TRANSFER FAILED:",
+                        result.get("message", "")
+                    )
+
+                    if status == "busy":
+                        return "busy"
+
+                    return "material_transfer_failed"
+
+                remaining -= transfer_quantity
+
+            if remaining > 0:
+                return "material_transfer_incomplete"
+
+    # Read the input buffer again after any Storage Manager transfer.
+    try:
+        input_stacks = caster.input.stacks()
+        chamber_materials = caster.materials()
+    except Exception as error:
+
+        print(
+            "CASTER MATERIAL STATE READ FAILED:",
+            str(error)
+        )
+
+        return "material_state_read_error"
+
+    if not isinstance(chamber_materials, dict):
+        return "invalid_material_state"
+
+    # Already-loaded recipe materials must never be taken again.
+    for item_id, quantity in required.items():
+
+        if quantity <= 0:
+            continue
+
+        loaded = chamber_materials.get(
+            item_id,
+            0
+        )
+
+        buffered = get_fragment_count(
+            input_stacks,
+            item_id
+        )
+
+        if loaded == quantity:
 
             print(
-                "MATERIAL TAKE:",
+                "MATERIAL ALREADY LOADED:",
                 item_id,
-                "REQUESTED:",
-                transfer_quantity,
-                "MOVED:",
-                result.moved,
-                "STATUS:",
-                result.status,
-                "WAREHOUSE:",
-                warehouse.id
+                "CRUCIBLE:",
+                loaded,
+                "INPUT:",
+                buffered
             )
 
-            moved = result.moved
+            continue
 
-            if (
-                isinstance(moved, int)
-                and not isinstance(moved, bool)
-                and moved > 0
-            ):
-                remaining -= moved
+        if buffered >= quantity:
+            take_quantity = quantity
+        else:
+            take_quantity = max(
+                0,
+                quantity - loaded
+            )
 
-            if result.status == "busy":
+        print(
+            "MATERIAL BEFORE TAKE:",
+            item_id,
+            "REQUIRED:",
+            quantity,
+            "CRUCIBLE:",
+            loaded,
+            "INPUT:",
+            buffered,
+            "TAKE:",
+            take_quantity
+        )
+
+        if take_quantity <= 0:
+            continue
+
+        if buffered < take_quantity:
+
+            print(
+                "MATERIAL INPUT INCOMPLETE:",
+                item_id,
+                "NEEDED:",
+                take_quantity,
+                "BUFFERED:",
+                buffered
+            )
+
+            return "material_input_incomplete"
+
+        take_result = caster.input.take(
+            item_id,
+            take_quantity
+        )
+
+        take_status = get_value(
+            take_result,
+            "status",
+            "unknown"
+        )
+
+        print(
+            "MATERIAL TAKE:",
+            item_id,
+            "QUANTITY:",
+            take_quantity,
+            "STATUS:",
+            take_status
+        )
+
+        if take_status != "ok":
+
+            if take_status == "busy":
                 return "busy"
 
-            if result.status not in (
-                "ok",
-                "partial",
-            ):
-                return result.status
+            return "material_take_" + str(take_status)
 
-        if remaining > 0:
-            return "material_transfer_incomplete"
+        # Verify that input.take actually removed the requested
+        # quantity from the input buffer.
+        try:
+            after_stacks = caster.input.stacks()
+            after_materials = caster.materials()
+        except Exception as error:
 
-    # --------------------------------------
-    # Verify crucible material state.
-    # --------------------------------------
+            print(
+                "MATERIAL TAKE VERIFY READ FAILED:",
+                str(error)
+            )
 
-    loaded_materials = caster.materials()
+            return "material_verification_read_error"
+
+        after_buffered = get_fragment_count(
+            after_stacks,
+            item_id
+        )
+
+        moved = buffered - after_buffered
+
+        print(
+            "MATERIAL TAKE VERIFY:",
+            item_id,
+            "REQUESTED:",
+            take_quantity,
+            "MOVED FROM INPUT:",
+            moved,
+            "INPUT AFTER:",
+            after_buffered,
+            "CRUCIBLE AFTER:",
+            after_materials
+        )
+
+        if moved != take_quantity:
+
+            print(
+                "MATERIAL TAKE VERIFICATION FAILED:",
+                item_id,
+                "EXPECTED INPUT DECREASE:",
+                take_quantity,
+                "ACTUAL INPUT DECREASE:",
+                moved
+            )
+
+            return "material_take_verification_failed"
+
+        chamber_materials = after_materials
+        input_stacks = after_stacks
+
+        if not isinstance(chamber_materials, dict):
+            return "invalid_material_state"
+
+    # Verify exact recipe quantities in the crucible.
+    try:
+        loaded_materials = caster.materials()
+    except Exception as error:
+
+        print(
+            "FINAL MATERIAL READ FAILED:",
+            str(error)
+        )
+
+        return "material_verification_read_error"
 
     if not isinstance(loaded_materials, dict):
         return "invalid_material_state"
 
     for item_id, quantity in required.items():
 
-        if loaded_materials.get(item_id, 0) != quantity:
+        actual = loaded_materials.get(
+            item_id,
+            0
+        )
+
+        if actual != quantity:
 
             print(
                 "MATERIAL VERIFICATION FAILED:",
@@ -582,14 +845,22 @@ def load_required_materials(caster):
                 "EXPECTED:",
                 quantity,
                 "ACTUAL:",
-                loaded_materials.get(item_id, 0)
+                actual
             )
 
             return "materials_incomplete"
 
+    raw_fragment_id = caster.fragment()
+
     for item_id, quantity in loaded_materials.items():
 
-        if quantity > 0 and item_id not in required:
+        if quantity <= 0:
+            continue
+
+        if item_id == raw_fragment_id:
+            continue
+
+        if item_id not in required:
 
             print(
                 "UNEXPECTED MATERIAL:",
@@ -668,10 +939,6 @@ def process_chamber(caster):
     print("TARGET RANGE:", temperature_range)
     print("TEMPERATURE RATE:", caster.temp_rate())
 
-    # --------------------------------------
-    # Heat to the target range.
-    # --------------------------------------
-
     if temperature < low:
 
         steam_status = connect_steam(caster)
@@ -681,18 +948,15 @@ def process_chamber(caster):
 
         caster.set_cool(0)
 
-        result = caster.set_heat(100)
+        result = caster.set_heat(30)
 
         print(
             "HEATING:",
-            result.status
+            result.status,
+            "POWER: 30"
         )
 
         return "heating"
-
-    # --------------------------------------
-    # Cool to the target range.
-    # --------------------------------------
 
     if temperature > high:
 
@@ -703,19 +967,15 @@ def process_chamber(caster):
 
         caster.set_heat(0)
 
-        result = caster.set_cool(100)
+        result = caster.set_cool(30)
 
         print(
             "COOLING:",
-            result.status
+            result.status,
+            "POWER: 30"
         )
 
         return "cooling"
-
-    # --------------------------------------
-    # Temperature is in range.
-    # Stop both controls before casting.
-    # --------------------------------------
 
     stop_temperature_controls(caster)
 
@@ -726,8 +986,23 @@ def process_chamber(caster):
     ):
         return "temperature_changed"
 
-    # Verify materials once more immediately
-    # before casting.
+    material_status = load_required_materials(
+        caster
+    )
+
+    if material_status != "materials_ready":
+        return material_status
+
+    # Final temperature and material verification
+    # immediately before casting.
+
+    temperature = caster.temperature()
+
+    if not (
+        low <= temperature <= high
+    ):
+        return "temperature_changed"
+
     material_status = load_required_materials(
         caster
     )
@@ -784,7 +1059,7 @@ def process_chamber(caster):
 
 def run(caster, poll_interval=5):
 
-    print("=== VOLCANIC BIO CASTER v1.0 ===")
+    print("=== VOLCANIC BIO CASTER v1.3 ===")
     print("BIO CASTER:", caster.id)
     print("OUTPOST:", caster.outpost.id)
     print("BIOME:", caster.outpost.biome)
@@ -822,11 +1097,53 @@ def run(caster, poll_interval=5):
 
     print("BIO EXCHANGE:", exchange.id)
 
+    comms = get_component("comms")
+
+    if comms is None:
+
+        caster.set_status(
+            "Signal Bus unavailable",
+            "error"
+        )
+
+        return
+
+    command_channel = (
+        "bio.caster.command."
+        + caster.outpost.id
+        + "."
+        + caster.id
+    )
+
+    print("COMMAND CHANNEL:", command_channel)
+
     while True:
 
-        # ----------------------------------
-        # Deliver completed cast output.
-        # ----------------------------------
+        maintain_fluid_connections(caster)
+
+        received = comms.receive(
+            command_channel
+        )
+
+        if received is not None:
+
+            packet = get_value(
+                received,
+                "packet"
+            )
+
+            if packet is not None:
+
+                command = get_value(
+                    packet,
+                    "value"
+                )
+
+                process_recipe_command(
+                    caster,
+                    comms,
+                    command
+                )
 
         output_status = transfer_output(
             caster,
@@ -845,15 +1162,6 @@ def run(caster, poll_interval=5):
 
             sleep(poll_interval)
             continue
-
-        # ----------------------------------
-        # The recipe is selected by Bio Lab.
-        # Wait until Lab selects a recipe.
-        # ----------------------------------
-
-        # ----------------------------------
-        # Process an existing chamber sample.
-        # ----------------------------------
 
         if caster.fragment() is not None:
 
@@ -877,8 +1185,12 @@ def run(caster, poll_interval=5):
             if status in (
                 "heating",
                 "cooling",
-                "busy",
             ):
+
+                sleep(0.5)
+                continue
+
+            if status == "busy":
 
                 sleep(poll_interval)
                 continue
@@ -890,11 +1202,6 @@ def run(caster, poll_interval=5):
 
             sleep(poll_interval)
             continue
-
-        # ----------------------------------
-        # Load the raw fragment required by
-        # the currently selected recipe.
-        # ----------------------------------
 
         status = load_raw_fragment(
             caster

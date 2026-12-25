@@ -20,16 +20,79 @@ def get_value(obj, key, default=None):
     return getattr(obj, key, default)
 
 
-def get_fragment_count(stacks, fragment_id):
+def get_stack_count(stacks, item_id):
 
     total = 0
 
     for stack in stacks:
 
-        if stack.id == fragment_id and stack.count > 0:
+        if stack.id == item_id and stack.count > 0:
             total += stack.count
 
     return total
+
+
+def get_caster_material_inventory(lab, caster, item_ids):
+
+    warehouses = get_local_warehouses(lab)
+
+    if not warehouses:
+        return None
+
+    totals = {
+        item_id: 0
+        for item_id in item_ids
+    }
+
+    try:
+
+        for warehouse in warehouses:
+
+            stacks = warehouse.stacks()
+
+            for item_id in item_ids:
+                totals[item_id] += get_stack_count(
+                    stacks,
+                    item_id
+                )
+
+        input_stacks = caster.input.stacks()
+        chamber_materials = caster.materials()
+
+    except Exception as error:
+
+        print(
+            "CASTER MATERIAL INVENTORY READ FAILED:",
+            str(error)
+        )
+
+        return None
+
+    if not isinstance(chamber_materials, dict):
+        return None
+
+    for item_id in item_ids:
+
+        buffered = get_stack_count(
+            input_stacks,
+            item_id
+        )
+
+        loaded = chamber_materials.get(
+            item_id,
+            0
+        )
+
+        if (
+            not isinstance(loaded, int)
+            or isinstance(loaded, bool)
+            or loaded < 0
+        ):
+            return None
+
+        totals[item_id] += buffered + loaded
+
+    return totals
 
 
 def resolve_one(lab, building_type, label):
@@ -404,10 +467,6 @@ def get_pending_count(
 
     total = 0
 
-    # --------------------------------------
-    # Bio Lab
-    # --------------------------------------
-
     specimen = lab.specimen
 
     if (
@@ -418,7 +477,7 @@ def get_pending_count(
 
     try:
 
-        total += get_fragment_count(
+        total += get_stack_count(
             lab.output.stacks(),
             fragment_id
         )
@@ -426,15 +485,11 @@ def get_pending_count(
     except Exception:
         pass
 
-    # --------------------------------------
-    # Bio Luminizer
-    # --------------------------------------
-
     if luminizer is not None:
 
         try:
 
-            total += get_fragment_count(
+            total += get_stack_count(
                 luminizer.input.stacks(),
                 fragment_id
             )
@@ -457,7 +512,7 @@ def get_pending_count(
 
         try:
 
-            total += get_fragment_count(
+            total += get_stack_count(
                 luminizer.output.stacks(),
                 fragment_id
             )
@@ -465,15 +520,11 @@ def get_pending_count(
         except Exception:
             pass
 
-    # --------------------------------------
-    # Bio Conditioner
-    # --------------------------------------
-
     if conditioner is not None:
 
         try:
 
-            total += get_fragment_count(
+            total += get_stack_count(
                 conditioner.input.stacks(),
                 fragment_id
             )
@@ -493,7 +544,7 @@ def get_pending_count(
 
         try:
 
-            total += get_fragment_count(
+            total += get_stack_count(
                 conditioner.output.stacks(),
                 fragment_id
             )
@@ -501,15 +552,11 @@ def get_pending_count(
         except Exception:
             pass
 
-    # --------------------------------------
-    # DNA Sequencer
-    # --------------------------------------
-
     if dna_sequencer is not None:
 
         try:
 
-            total += get_fragment_count(
+            total += get_stack_count(
                 dna_sequencer.input.stacks(),
                 fragment_id
             )
@@ -532,7 +579,7 @@ def get_pending_count(
 
         try:
 
-            total += get_fragment_count(
+            total += get_stack_count(
                 dna_sequencer.output.stacks(),
                 fragment_id
             )
@@ -540,15 +587,11 @@ def get_pending_count(
         except Exception:
             pass
 
-    # --------------------------------------
-    # Bio Caster
-    # --------------------------------------
-
     if caster is not None:
 
         try:
 
-            total += get_fragment_count(
+            total += get_stack_count(
                 caster.input.stacks(),
                 fragment_id
             )
@@ -571,20 +614,22 @@ def get_pending_count(
 # SAMPLE ROUTING
 # ==========================================
 
-def transfer_output(lab, destination, fragment_id):
+def transfer_output(lab, destination, fragment_id, stacks=None):
 
-    try:
+    if stacks is None:
 
-        stacks = lab.output.stacks()
+        try:
 
-    except Exception as error:
+            stacks = lab.output.stacks()
 
-        print(
-            "BIO LAB OUTPUT READ FAILED:",
-            str(error)
-        )
+        except Exception as error:
 
-        return "output_read_error"
+            print(
+                "BIO LAB OUTPUT READ FAILED:",
+                str(error)
+            )
+
+            return "output_read_error"
 
     for stack in stacks:
 
@@ -594,13 +639,28 @@ def transfer_output(lab, destination, fragment_id):
         if stack.count <= 0:
             continue
 
-        connection = lab.output.connect(destination.id)
+        try:
 
-        if connection.status != "ok":
-            return "connection_" + str(connection.status)
+            connected_id = lab.output.connected_id()
 
-        if lab.output.connected_id() != destination.id:
-            return "connection_mismatch"
+        except Exception as error:
+
+            print(
+                "BIO LAB OUTPUT CONNECTION CHECK FAILED:",
+                str(error)
+            )
+
+            return "connection_check_error"
+
+        if connected_id != destination.id:
+
+            connection = lab.output.connect(destination.id)
+
+            if connection.status != "ok":
+                return "connection_" + str(connection.status)
+
+            if lab.output.connected_id() != destination.id:
+                return "connection_mismatch"
 
         result = lab.output.send(
             fragment_id,
@@ -630,14 +690,11 @@ def route_extracted_sample(
     conditioner,
     dna_sequencer,
     fragment_id,
-    caster=None
+    caster=None,
+    output_stacks=None
 ):
 
     biome = lab.outpost.biome
-
-    # --------------------------------------
-    # Deep: Bio Conditioner
-    # --------------------------------------
 
     if biome == "deep":
 
@@ -647,13 +704,9 @@ def route_extracted_sample(
         return transfer_output(
             lab,
             conditioner,
-            fragment_id
+            fragment_id,
+            output_stacks
         )
-
-    # --------------------------------------
-    # Geothermal: DNA Sequencer only when
-    # the active order requires gene editing.
-    # --------------------------------------
 
     if biome == "geothermal":
 
@@ -692,7 +745,8 @@ def route_extracted_sample(
             return transfer_output(
                 lab,
                 exchange,
-                fragment_id
+                fragment_id,
+                output_stacks
             )
 
         if dna_sequencer is None:
@@ -709,35 +763,41 @@ def route_extracted_sample(
         return transfer_output(
             lab,
             dna_sequencer,
-            fragment_id
+            fragment_id,
+            output_stacks
         )
 
-    # --------------------------------------
-    # Volcanic: Bio Caster
-    # --------------------------------------
+    if biome == "volcanic":
 
-    if biome == "volcanic" and caster is not None:
+        if caster is None:
+            return "caster_unavailable"
 
-        order = exchange.active_order()
+        try:
+            required_fragment = caster.required_fragment()
+            chamber_fragment = caster.fragment()
+            input_stacks = caster.input.stacks()
 
-        if order is not None:
+        except Exception:
+            return "caster_state_unavailable"
 
-            remaining = get_remaining_requirements(order)
+        if required_fragment != fragment_id:
+            return "caster_not_required"
 
-            if (
-                caster.recipe() in remaining
-                and caster.required_fragment() == fragment_id
-            ):
+        if chamber_fragment is not None:
+            return "caster_busy"
 
-                return transfer_output(
-                    lab,
-                    caster,
-                    fragment_id
-                )
+        if get_stack_count(
+            input_stacks,
+            fragment_id
+        ) > 0:
+            return "caster_input_pending"
 
-    # --------------------------------------
-    # Other biomes: Luminizer if required
-    # --------------------------------------
+        return transfer_output(
+            lab,
+            caster,
+            fragment_id,
+            output_stacks
+        )
 
     order = exchange.active_order()
 
@@ -758,17 +818,15 @@ def route_extracted_sample(
         return transfer_output(
             lab,
             luminizer,
-            fragment_id
+            fragment_id,
+            output_stacks
         )
-
-    # --------------------------------------
-    # No additional processor required
-    # --------------------------------------
 
     return transfer_output(
         lab,
         exchange,
-        fragment_id
+        fragment_id,
+        output_stacks
     )
 
 
@@ -778,32 +836,197 @@ def route_pending_output(
     luminizer,
     conditioner,
     dna_sequencer,
-    caster=None
+    caster=None,
+    comms=None,
+    poll_interval=5,
+    result_timeout=120
 ):
 
     try:
-
         stacks = lab.output.stacks()
 
     except Exception:
         return "output_read_error"
+
+    deferred_status = None
+    volcanic_order = None
+    volcanic_required = {}
+
+    if lab.outpost.biome == "volcanic" and caster is not None:
+        try:
+            volcanic_order = exchange.active_order()
+
+            if volcanic_order is not None:
+                volcanic_required = get_remaining_requirements(
+                    volcanic_order
+                )
+
+        except Exception:
+            volcanic_order = None
+            volcanic_required = {}
 
     for stack in stacks:
 
         if stack.count <= 0:
             continue
 
-        return route_extracted_sample(
-            lab,
-            exchange,
-            luminizer,
-            conditioner,
-            dna_sequencer,
-            stack.id,
-            caster
-        )
+        if (
+            lab.outpost.biome == "volcanic"
+            and caster is not None
+            and volcanic_order is not None
+        ):
 
-    return "no_pending_output"
+            target_recipe = None
+
+            for recipe_id, remaining in volcanic_required.items():
+
+                if remaining <= 0:
+                    continue
+
+                try:
+                    raw_fragment = caster.find_recipe(recipe_id)
+                except Exception:
+                    raw_fragment = None
+
+                if raw_fragment == stack.id:
+                    target_recipe = recipe_id
+                    break
+
+            if target_recipe is None:
+                try:
+                    current_recipe = caster.recipe()
+                    current_raw = caster.required_fragment()
+                except Exception:
+                    current_recipe = None
+                    current_raw = None
+
+                if (
+                    current_recipe in volcanic_required
+                    and volcanic_required.get(current_recipe, 0) > 0
+                    and current_raw == stack.id
+                ):
+                    target_recipe = current_recipe
+
+            if target_recipe is not None:
+
+                try:
+                    chamber_fragment = caster.fragment()
+                    current_recipe = caster.recipe()
+                    current_raw = caster.required_fragment()
+                    input_stacks = caster.input.stacks()
+                except Exception:
+                    deferred_status = "caster_state_unavailable"
+                    continue
+
+                current_raw_pending = (
+                    current_raw is not None
+                    and get_stack_count(
+                        input_stacks,
+                        current_raw
+                    ) > 0
+                )
+
+                if chamber_fragment is not None:
+                    deferred_status = "caster_busy"
+                    continue
+
+                if (
+                    current_recipe != target_recipe
+                    and current_raw_pending
+                ):
+                    deferred_status = "caster_input_pending"
+                    continue
+
+                if current_recipe != target_recipe:
+
+                    if comms is None:
+                        deferred_status = "caster_recipe_unavailable"
+                        continue
+
+                    recipe_status = request_caster_recipe(
+                        lab,
+                        caster,
+                        target_recipe,
+                        comms,
+                        poll_interval,
+                        result_timeout
+                    )
+
+                    if recipe_status != "ok":
+                        deferred_status = "caster_recipe_" + str(recipe_status)
+                        continue
+
+                try:
+                    required_fragment = caster.required_fragment()
+                    input_stacks = caster.input.stacks()
+                except Exception:
+                    deferred_status = "caster_state_unavailable"
+                    continue
+
+                if required_fragment != stack.id:
+                    deferred_status = "caster_not_required"
+                    continue
+
+                if get_stack_count(input_stacks, stack.id) > 0:
+                    deferred_status = "caster_input_pending"
+                    continue
+
+                status = transfer_output(
+                    lab,
+                    caster,
+                    stack.id,
+                    stacks
+                )
+
+            else:
+                status = route_extracted_sample(
+                    lab,
+                    exchange,
+                    luminizer,
+                    conditioner,
+                    dna_sequencer,
+                    stack.id,
+                    caster,
+                    stacks
+                )
+
+        else:
+            status = route_extracted_sample(
+                lab,
+                exchange,
+                luminizer,
+                conditioner,
+                dna_sequencer,
+                stack.id,
+                caster,
+                stacks
+            )
+
+        if status == "ok":
+            return "ok"
+
+        if status in (
+            "caster_busy",
+            "caster_input_pending",
+            "caster_not_required",
+        ):
+            deferred_status = status
+            continue
+
+        if status == "no_matching_output":
+            continue
+
+        if deferred_status is None:
+            deferred_status = status
+
+    if deferred_status in (
+        "caster_busy",
+        "caster_input_pending",
+        "caster_not_required",
+    ):
+        return "no_pending_output"
+
+    return deferred_status or "no_pending_output"
 
 
 # ==========================================
@@ -826,10 +1049,6 @@ def process_specimen(
 
     fragment_id = specimen.fragment_id
 
-    # --------------------------------------
-    # Analyze
-    # --------------------------------------
-
     if specimen.stage == "collected":
 
         result = lab.analyze()
@@ -849,10 +1068,6 @@ def process_specimen(
 
     if specimen.stage != "analyzed":
         return "invalid_specimen_stage"
-
-    # --------------------------------------
-    # Validate against current order
-    # --------------------------------------
 
     order = exchange.active_order()
 
@@ -876,10 +1091,6 @@ def process_specimen(
 
     if not is_required:
         return "fragment_not_required"
-
-    # --------------------------------------
-    # Load recipe reagents
-    # --------------------------------------
 
     recipe = specimen.recipe
 
@@ -929,10 +1140,6 @@ def process_specimen(
         if loaded.get(reagent_id, 0) < required_quantity:
             return "reagents_incomplete"
 
-    # --------------------------------------
-    # Extract
-    # --------------------------------------
-
     result = lab.extract()
 
     print(
@@ -942,10 +1149,6 @@ def process_specimen(
 
     if result.status != "ok":
         return result.status
-
-    # --------------------------------------
-    # Route output
-    # --------------------------------------
 
     return route_extracted_sample(
         lab,
@@ -959,6 +1162,464 @@ def process_specimen(
 
 
 # ==========================================
+# BIO CASTER RECIPE REQUEST
+# ==========================================
+
+def request_caster_recipe(
+    lab,
+    caster,
+    fragment_id,
+    comms,
+    poll_interval,
+    result_timeout
+):
+
+    command_channel = (
+        "bio.caster.command."
+        + lab.outpost.id
+        + "."
+        + caster.id
+    )
+
+    result_channel = (
+        "bio.caster.result."
+        + lab.outpost.id
+        + "."
+        + lab.id
+    )
+
+    request_id = (
+        lab.id
+        + "-"
+        + caster.id
+        + "-"
+        + fragment_id
+    )
+
+    payload = {
+        "request_id": request_id,
+        "recipe_id": fragment_id,
+        "reply_channel": result_channel,
+    }
+
+    sent = comms.send(
+        command_channel,
+        payload
+    )
+
+    if get_value(sent, "status") != "ok":
+
+        print(
+            "CASTER RECIPE REQUEST SEND FAILED:",
+            get_value(sent, "message", "")
+        )
+
+        return "send_failed"
+
+    elapsed = 0
+
+    while elapsed <= result_timeout:
+
+        received = comms.receive(
+            result_channel
+        )
+
+        if received is not None:
+
+            packet = get_value(
+                received,
+                "packet"
+            )
+
+            if packet is not None:
+
+                response = get_value(
+                    packet,
+                    "value"
+                )
+
+                if isinstance(response, dict):
+
+                    if (
+                        response.get("request_id") == request_id
+                        and response.get("caster_id") == caster.id
+                    ):
+
+                        status = response.get("status")
+
+                        if (
+                            status == "ok"
+                            and caster.recipe() == fragment_id
+                        ):
+                            return "ok"
+
+                        return status or "invalid_response"
+
+        sleep(poll_interval)
+        elapsed += poll_interval
+
+    print(
+        "CASTER RECIPE REQUEST TIMEOUT:",
+        fragment_id
+    )
+
+    return "timeout"
+
+
+# ==========================================
+# BIO CASTER MATERIAL REQUEST
+# ==========================================
+
+def request_caster_materials(
+    lab,
+    caster,
+    order,
+    recipe_id,
+    comms,
+    request_state,
+    request_sequence
+):
+
+    order_id = get_value(
+        order,
+        "id",
+        recipe_id
+    )
+
+    state_key = str(order_id) + ":" + recipe_id
+    current_state = request_state.get(state_key)
+
+    if current_state is not None:
+
+        if current_state.get("pending"):
+            return "in_flight", request_sequence
+
+        cooldown = current_state.get("cooldown", 0)
+
+        if cooldown > 0:
+
+            current_state["cooldown"] = cooldown - 1
+            return "cooldown", request_sequence
+
+        del request_state[state_key]
+
+    try:
+
+        required = caster.required_materials()
+
+    except Exception as error:
+
+        print(
+            "CASTER MATERIAL QUERY FAILED:",
+            str(error)
+        )
+
+        return "materials_query_failed", request_sequence
+
+    if not isinstance(required, dict):
+        return "invalid_required_materials", request_sequence
+
+    per_cast = {}
+
+    for item_id, quantity in required.items():
+
+        if (
+            not isinstance(item_id, str)
+            or not item_id
+            or not isinstance(quantity, int)
+            or isinstance(quantity, bool)
+            or quantity < 0
+        ):
+
+            print(
+                "INVALID CASTER MATERIAL:",
+                item_id,
+                quantity
+            )
+
+            return "invalid_material", request_sequence
+
+        if quantity > 0:
+            per_cast[item_id] = quantity
+
+    if not per_cast:
+
+        print(
+            "CASTER RECIPE HAS NO MATERIAL REQUIREMENTS:",
+            recipe_id
+        )
+
+        return "no_materials", request_sequence
+
+    remaining_outputs = get_remaining_requirements(
+        order
+    ).get(recipe_id, 0)
+
+    try:
+
+        output_pending = get_stack_count(
+            caster.output.stacks(),
+            recipe_id
+        )
+
+    except Exception as error:
+
+        print(
+            "CASTER OUTPUT INVENTORY READ FAILED:",
+            str(error)
+        )
+
+        return "output_state_unavailable", request_sequence
+
+    casts_needed = max(
+        0,
+        remaining_outputs - output_pending
+    )
+
+    if casts_needed <= 0:
+
+        print(
+            "CASTER MATERIAL PLAN:",
+            recipe_id,
+            "REMAINING:",
+            remaining_outputs,
+            "OUTPUT PENDING:",
+            output_pending,
+            "CASTS NEEDED:",
+            casts_needed
+        )
+
+        return "no_casts_needed", request_sequence
+
+    total_required = {
+        item_id: quantity * casts_needed
+        for item_id, quantity in per_cast.items()
+    }
+
+    available = get_caster_material_inventory(
+        lab,
+        caster,
+        total_required.keys()
+    )
+
+    if available is None:
+        return "material_inventory_unavailable", request_sequence
+
+    pending_materials = {}
+
+    for pending_state in request_state.values():
+
+        if pending_state.get("pending"):
+
+            for item_id, quantity in pending_state.get(
+                "materials",
+                {}
+            ).items():
+
+                pending_materials[item_id] = (
+                    pending_materials.get(item_id, 0)
+                    + quantity
+                )
+
+    materials = {}
+
+    for item_id, quantity in total_required.items():
+
+        already_available = (
+            available.get(item_id, 0)
+            + pending_materials.get(item_id, 0)
+        )
+
+        deficit = max(
+            0,
+            quantity - already_available
+        )
+
+        if deficit > 0:
+            materials[item_id] = deficit
+
+    print(
+        "CASTER MATERIAL PLAN:",
+        "RECIPE:",
+        recipe_id,
+        "ORDER REMAINING:",
+        remaining_outputs,
+        "CASTER OUTPUT:",
+        output_pending,
+        "CASTS NEEDED:",
+        casts_needed,
+        "PER CAST:",
+        per_cast,
+        "TOTAL:",
+        total_required,
+        "AVAILABLE:",
+        available,
+        "IN FLIGHT:",
+        pending_materials,
+        "DEFICIT:",
+        materials
+    )
+
+    if not materials:
+        return "materials_satisfied", request_sequence
+
+    request_sequence += 1
+
+    request_id = (
+        lab.id
+        + "-"
+        + caster.id
+        + "-"
+        + str(order_id)
+        + "-"
+        + recipe_id
+        + "-"
+        + str(request_sequence)
+    )
+
+    payload = {
+        "type": "material_supply_request",
+        "request_id": request_id,
+        "lab_id": lab.id,
+        "caster_id": caster.id,
+        "destination_outpost_id": lab.outpost.id,
+        "recipe_id": recipe_id,
+        "materials": materials,
+        "reply_channel": (
+            "bio.caster.material.result."
+            + lab.id
+        ),
+    }
+
+    sent = comms.send(
+        "bio.caster.material.request",
+        payload
+    )
+
+    if get_value(sent, "status") != "ok":
+
+        print(
+            "CASTER MATERIAL REQUEST FAILED:",
+            get_value(sent, "message", "")
+        )
+
+        return "send_failed", request_sequence
+
+    request_state[state_key] = {
+        "request_id": request_id,
+        "materials": materials,
+        "recipe_id": recipe_id,
+        "pending": True,
+        "cooldown": 0,
+    }
+
+    print(
+        "CASTER MATERIAL REQUEST SENT:",
+        request_id,
+        materials
+    )
+
+    return "sent", request_sequence
+
+
+def receive_caster_material_results(
+    lab,
+    caster,
+    comms,
+    request_state
+):
+
+    result_channel = (
+        "bio.caster.material.result."
+        + lab.id
+    )
+
+    while True:
+
+        received = comms.receive(
+            result_channel
+        )
+
+        if received is None:
+            return
+
+        # Empty Signal Bus responses must return to the main loop.
+        if get_value(received, "status") == "empty":
+            return
+
+        packet = get_value(
+            received,
+            "packet"
+        )
+
+        if packet is None:
+            return
+
+        response = get_value(
+            packet,
+            "value"
+        )
+
+        if not isinstance(response, dict):
+            continue
+
+        if (
+            response.get("type") != "material_supply_result"
+            or response.get("caster_id") != caster.id
+        ):
+            continue
+
+        request_id = response.get("request_id")
+        matched_key = None
+
+        for state_key, state in request_state.items():
+
+            if state.get("request_id") == request_id:
+                matched_key = state_key
+                break
+
+        if matched_key is None:
+            continue
+
+        delivered = response.get("delivered")
+
+        if not isinstance(delivered, dict):
+            delivered = {}
+
+        delivered_total = 0
+
+        for quantity in delivered.values():
+
+            if (
+                isinstance(quantity, int)
+                and not isinstance(quantity, bool)
+                and quantity > 0
+            ):
+                delivered_total += quantity
+
+        status = response.get(
+            "status",
+            "unknown"
+        )
+
+        state = request_state[matched_key]
+        state["pending"] = False
+        state["status"] = status
+        state["delivered"] = delivered
+
+        state["cooldown"] = (
+            1 if delivered_total > 0 else 12
+        )
+
+        print(
+            "CASTER MATERIAL RESULT:",
+            request_id,
+            status,
+            delivered
+        )
+
+
+# ==========================================
 # TARGET SELECTION
 # ==========================================
 
@@ -968,18 +1629,26 @@ def select_fragment_to_collect(
     luminizer,
     conditioner,
     dna_sequencer,
-    caster=None
+    caster=None,
+    comms=None,
+    poll_interval=5,
+    result_timeout=120,
+    material_request_state=None,
+    material_request_sequence=0
 ):
+
+    if material_request_state is None:
+        material_request_state = {}
 
     order = exchange.active_order()
 
     if order is None:
-        return None
+        return None, material_request_sequence
 
     required = get_remaining_requirements(order)
 
     if not required:
-        return None
+        return None, material_request_sequence
 
     for fragment_id, remaining in required.items():
 
@@ -990,8 +1659,6 @@ def select_fragment_to_collect(
 
         if cast_recipe is not None:
 
-            # Keep the selected recipe while its raw sample
-            # is already in the Caster chamber or input.
             chamber_fragment = caster.fragment()
             current_raw = caster.required_fragment()
 
@@ -1002,7 +1669,7 @@ def select_fragment_to_collect(
 
             current_raw_pending = (
                 current_raw is not None
-                and get_fragment_count(input_stacks, current_raw) > 0
+                and get_stack_count(input_stacks, current_raw) > 0
             )
 
             if (
@@ -1013,19 +1680,55 @@ def select_fragment_to_collect(
 
             if caster.recipe() != fragment_id:
 
-                result = caster.set_recipe(fragment_id)
+                if comms is None:
+                    continue
 
-                print(
-                    "BIO LAB SET CASTER RECIPE:",
+                status = request_caster_recipe(
+                    lab,
+                    caster,
                     fragment_id,
-                    result.status
+                    comms,
+                    poll_interval,
+                    result_timeout
                 )
 
-                if result.status != "ok":
+                print(
+                    "BIO LAB CASTER RECIPE REQUEST:",
+                    fragment_id,
+                    status
+                )
+
+                if status != "ok":
                     continue
 
             if caster.recipe() != fragment_id:
                 continue
+
+            if comms is not None:
+
+                material_status, material_request_sequence = request_caster_materials(
+                    lab,
+                    caster,
+                    order,
+                    fragment_id,
+                    comms,
+                    material_request_state,
+                    material_request_sequence
+                )
+
+                if material_status not in (
+                    "sent",
+                    "in_flight",
+                    "cooldown",
+                    "no_materials",
+                    "no_casts_needed",
+                    "materials_satisfied",
+                ):
+
+                    print(
+                        "BIO CASTER MATERIAL REQUEST STATUS:",
+                        material_status
+                    )
 
             raw_fragment_id = caster.required_fragment()
 
@@ -1042,7 +1745,7 @@ def select_fragment_to_collect(
             )
 
             try:
-                pending += get_fragment_count(
+                pending += get_stack_count(
                     caster.output.stacks(),
                     fragment_id
                 )
@@ -1061,7 +1764,7 @@ def select_fragment_to_collect(
             )
 
             if needed > 0:
-                return raw_fragment_id
+                return raw_fragment_id, material_request_sequence
 
             continue
 
@@ -1079,16 +1782,15 @@ def select_fragment_to_collect(
         print(
             "FRAGMENT PLAN:",
             fragment_id,
-            "ORDER REMAINING:",
-            remaining,
+            "ORDER REMAINING:", remaining,
             "PENDING:", pending,
             "NEEDED:", needed
         )
 
         if needed > 0:
-            return fragment_id
+            return fragment_id, material_request_sequence
 
-    return None
+    return None, material_request_sequence
 
 
 # ==========================================
@@ -1101,7 +1803,7 @@ def run(
     result_timeout=120
 ):
 
-    print("=== BIO LAB v1.5 ===")
+    print("=== BIO LAB v1.7 ===")
     print("BIO LAB:", lab.id)
     print("OUTPOST:", lab.outpost.id)
     print("BIOME:", lab.outpost.biome)
@@ -1135,10 +1837,6 @@ def run(
     caster = None
 
     biome = lab.outpost.biome
-
-    # --------------------------------------
-    # Resolve biome-specific processor
-    # --------------------------------------
 
     if biome == "deep":
 
@@ -1177,10 +1875,6 @@ def run(
             "bio_luminizer",
             "BIO LUMINIZER"
         )
-
-    # --------------------------------------
-    # Required component validation
-    # --------------------------------------
 
     if collector is None or exchange is None:
 
@@ -1267,10 +1961,6 @@ def run(
             print("LUMINIZER OUTPOST MISMATCH")
             luminizer = None
 
-    # --------------------------------------
-    # Startup information
-    # --------------------------------------
-
     print("COLLECTOR:", collector.id)
     print("EXCHANGE:", exchange.id)
 
@@ -1287,17 +1977,18 @@ def run(
         print("BIO CASTER:", caster.id)
 
     sequence = 0
-
-    # ======================================
-    # MAIN LOOP
-    # ======================================
+    material_request_state = {}
+    material_request_sequence = 0
 
     while True:
 
-        # ----------------------------------
-        # Recover output left by a previous
-        # extraction or failed routing.
-        # ----------------------------------
+        if caster is not None:
+            receive_caster_material_results(
+                lab,
+                caster,
+                comms,
+                material_request_state
+            )
 
         output_status = route_pending_output(
             lab,
@@ -1305,7 +1996,10 @@ def run(
             luminizer,
             conditioner,
             dna_sequencer,
-            caster
+            caster,
+            comms,
+            poll_interval,
+            result_timeout
         )
 
         if output_status not in (
@@ -1321,10 +2015,6 @@ def run(
 
             sleep(poll_interval)
             continue
-
-        # ----------------------------------
-        # Process specimen already in Lab.
-        # ----------------------------------
 
         if lab.specimen is not None:
 
@@ -1355,6 +2045,8 @@ def run(
             if status not in (
                 "ok",
                 "no_matching_output",
+                "caster_busy",
+                "caster_input_pending",
             ):
 
                 print(
@@ -1366,10 +2058,6 @@ def run(
                 continue
 
             continue
-
-        # ----------------------------------
-        # Recover Collector cargo.
-        # ----------------------------------
 
         if collector.cargo is not None:
 
@@ -1391,17 +2079,18 @@ def run(
 
             continue
 
-        # ----------------------------------
-        # Select only fragments still needed.
-        # ----------------------------------
-
-        fragment_id = select_fragment_to_collect(
+        fragment_id, material_request_sequence = select_fragment_to_collect(
             lab,
             exchange,
             luminizer,
             conditioner,
             dna_sequencer,
-            caster
+            caster,
+            comms,
+            poll_interval,
+            result_timeout,
+            material_request_state,
+            material_request_sequence
         )
 
         if fragment_id is None:
@@ -1412,10 +2101,6 @@ def run(
 
             sleep(poll_interval)
             continue
-
-        # ----------------------------------
-        # Request collection through Signal Bus.
-        # ----------------------------------
 
         status, sequence = request_collection(
             lab,
@@ -1446,10 +2131,6 @@ def run(
 
             sleep(poll_interval)
             continue
-
-        # ----------------------------------
-        # Receive collected specimen.
-        # ----------------------------------
 
         status = receive_specimen(
             lab,

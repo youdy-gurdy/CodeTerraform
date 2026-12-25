@@ -27,16 +27,6 @@ def get_remaining_requirements(order):
     return remaining
 
 
-def get_required_fragments(exchange):
-
-    order = exchange.active_order()
-
-    if order is None:
-        return {}
-
-    return get_remaining_requirements(order)
-
-
 def get_biome_orders(exchange):
 
     biome = exchange.outpost.biome
@@ -51,13 +41,3 @@ def get_biome_orders(exchange):
             and order.status != "complete"
         )
     ]
-
-
-def get_next_order(exchange):
-
-    for order in get_biome_orders(exchange):
-
-        if get_remaining_requirements(order):
-            return order
-
-    return None
