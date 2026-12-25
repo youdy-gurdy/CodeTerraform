@@ -32,6 +32,46 @@ BATTERY_CHARGER_ALLOWED_PEERS = (
     "warehouse",
 )
 
+RADIOACTIVE_ITEM_IDS = (
+    "raw_uranium",
+    "fuel_rod",
+)
+
+RADIOACTIVE_TRANSFER_ROUTES = {
+    "raw_uranium": (
+        ("lead_cask", "fuel_assembler"),
+        ("lead_cask", "drone_cargo"),
+        ("drone_cargo", "lead_cask"),
+    ),
+    "fuel_rod": (
+        ("fuel_assembler", "lead_cask"),
+        ("lead_cask", "reactor"),
+        ("fuel_assembler", "supply_dock"),
+        ("lead_cask", "drone_cargo"),
+        ("drone_cargo", "lead_cask"),
+    ),
+}
+
+
+def validate_radioactive_transfer_route(
+    source_type,
+    destination_type,
+    item_id
+):
+
+    if item_id not in RADIOACTIVE_ITEM_IDS:
+        return True
+
+    allowed_routes = RADIOACTIVE_TRANSFER_ROUTES.get(
+        item_id,
+        ()
+    )
+
+    return (
+        source_type,
+        destination_type
+    ) in allowed_routes
+
 
 def make_result(success, status, message, **kwargs):
 
@@ -373,7 +413,8 @@ def preflight_transfer(
     item_id,
     quantity,
     properties=None,
-    local_output_slot=None
+    local_output_slot=None,
+    local_input_slot=None
 ):
 
     request_error = validate_request(
@@ -406,8 +447,45 @@ def preflight_transfer(
             destination_id=destination_id
         )
 
+    source_type = context["source_type"]
+    destination_type = context["destination_type"]
+
+    if not validate_radioactive_transfer_route(
+        source_type,
+        destination_type,
+        item_id
+    ):
+
+        return make_result(
+            False,
+            "radioactive_transfer_route_denied",
+            "Radioactive items can only use approved shielded logistics routes",
+            source_id=source_id,
+            destination_id=destination_id,
+            source_type=source_type,
+            destination_type=destination_type,
+            item_id=item_id
+        )
+
     if (
-        context["source_type"] == "battery_charger"
+        destination_type in (
+            "fuel_assembler",
+            "reactor"
+        )
+        and local_input_slot is None
+    ):
+
+        return make_result(
+            False,
+            "local_input_required",
+            "Machine transfer requires its local InputSlot",
+            source_id=source_id,
+            destination_id=destination_id,
+            destination_type=destination_type
+        )
+
+    if (
+        source_type == "battery_charger"
         and local_output_slot is None
     ):
 
@@ -449,8 +527,8 @@ def preflight_transfer(
         "Transfer preflight completed",
         source_id=source_id,
         destination_id=destination_id,
-        source_type=context["source_type"],
-        destination_type=context["destination_type"],
+        source_type=source_type,
+        destination_type=destination_type,
         item_id=item_id,
         properties=properties,
         quantity=quantity,
@@ -515,7 +593,8 @@ def execute_transfer(
         item_id,
         quantity,
         properties,
-        local_output_slot
+        local_output_slot,
+        local_input_slot
     )
 
     if not preflight.get("success"):
@@ -550,6 +629,23 @@ def execute_transfer(
     source_type = context["source_type"]
     destination_type = context["destination_type"]
 
+    if not validate_radioactive_transfer_route(
+        source_type,
+        destination_type,
+        item_id
+    ):
+
+        return make_result(
+            False,
+            "radioactive_transfer_route_denied",
+            "Radioactive items can only use approved shielded logistics routes",
+            source_id=source_id,
+            destination_id=destination_id,
+            source_type=source_type,
+            destination_type=destination_type,
+            item_id=item_id
+        )
+
     if (
         source_type in ("warehouse", "inventory")
         and destination_type == "battery_charger"
@@ -579,42 +675,23 @@ def execute_transfer(
         )
 
     if (
-        destination_type == "waste_disposal"
-        and local_input_slot is None
-    ):
-
-        return make_result(
-            False,
-            "local_input_required",
-            "Waste Disposal transfer requires the local Waste Disposal InputSlot",
-            source_id=source_id,
-            destination_id=destination_id
+        destination_type in (
+            "fuel_assembler",
+            "reactor",
+            "waste_disposal",
+            "terraformer",
+            "dispenser"
         )
-
-    if (
-        destination_type == "terraformer"
         and local_input_slot is None
     ):
 
         return make_result(
             False,
             "local_input_required",
-            "Plant Terraformer transfer requires the local Terraformer InputSlot",
+            "Machine transfer requires its local InputSlot",
             source_id=source_id,
-            destination_id=destination_id
-        )
-
-    if (
-        destination_type == "dispenser"
-        and local_input_slot is None
-    ):
-
-        return make_result(
-            False,
-            "local_input_required",
-            "Dispenser transfer requires the local Dispenser InputSlot",
-            source_id=source_id,
-            destination_id=destination_id
+            destination_id=destination_id,
+            destination_type=destination_type
         )
 
     source_error, source_details = validate_source_adapter(
@@ -703,6 +780,19 @@ def execute_transfer(
                         properties,
                         "exact"
                     )
+
+        elif destination_type in (
+            "fuel_assembler",
+            "reactor"
+        ):
+
+            transfer, connection = transfer_input(
+                local_input_slot,
+                source_id,
+                item_id,
+                quantity,
+                properties
+            )
 
         elif destination_type == "terraformer":
 

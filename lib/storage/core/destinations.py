@@ -1,15 +1,23 @@
 # ==========================================
 # STORAGE MANAGER
-# DESTINATION MANAGER v1.7
+# DESTINATION MANAGER v1.8
 #
 # DESIGN:
 # - Allocate destinations by exact item properties.
 # - Prioritize existing matching material slots.
 # - Track reserved empty slots across related destination requests.
 # - Reuse supplied inventory snapshots to avoid repeated scans.
+# - Enforce one storage location for each item variant.
+# - Store radioactive items only in Lead Casks.
 # ==========================================
 
 from .query import get_outposts_snapshot
+
+
+RADIOACTIVE_ITEM_IDS = (
+    "raw_uranium",
+    "fuel_rod",
+)
 
 
 def properties_match(left, right):
@@ -71,7 +79,8 @@ def normalize_requests(items):
 def allocate_destinations(
     equipment_list,
     requests,
-    reserved_slots=None
+    reserved_slots=None,
+    allowed_types=None
 ):
 
     reserved_slots = reserved_slots or {}
@@ -90,7 +99,11 @@ def allocate_destinations(
         equipment_id = equipment["id"]
         equipment_type = equipment["type"]
 
-        if equipment_type not in ("warehouse", "storage_bin"):
+        if equipment_type not in (
+            "warehouse",
+            "storage_bin",
+            "lead_cask",
+        ):
             continue
 
         if equipment_type == "warehouse":
@@ -106,6 +119,12 @@ def allocate_destinations(
             item_id = stack.get("item_id")
 
             if not item_id:
+                continue
+
+            if (
+                equipment_type == "lead_cask"
+                and item_id not in RADIOACTIVE_ITEM_IDS
+            ):
                 continue
 
             variant = {
@@ -224,6 +243,10 @@ def allocate_destinations(
 
             reason = "Item variant exists in multiple storage locations"
 
+        elif item_id in RADIOACTIVE_ITEM_IDS and properties is not None:
+
+            reason = "Lead Cask does not support item properties"
+
         elif len(matching_locations) == 1:
 
             equipment_id = matching_locations[0]
@@ -240,6 +263,47 @@ def allocate_destinations(
             if target is None:
 
                 reason = "Existing storage equipment not found"
+
+            elif item_id in RADIOACTIVE_ITEM_IDS:
+
+                if target["type"] != "lead_cask":
+
+                    reason = "Radioactive items must be stored in Lead Cask"
+
+                elif (
+                    allowed_types is not None
+                    and "lead_cask" not in allowed_types
+                ):
+
+                    reason = "Lead Cask destination is not allowed"
+
+                else:
+
+                    available_space = max(
+                        0,
+                        target.get("space", 0)
+                    )
+
+                    if available_space <= 0:
+
+                        reason = "Existing Lead Cask is full"
+
+                    else:
+
+                        allocated = min(
+                            quantity,
+                            available_space
+                        )
+
+                        destination = {
+                            "equipment_id": equipment_id,
+                            "equipment_name": target["name"],
+                            "equipment_type": "lead_cask",
+                            "quantity": allocated,
+                            "slot_count": 0,
+                        }
+
+                        reason = "Existing Lead Cask"
 
             elif target["type"] == "warehouse":
 
@@ -322,11 +386,76 @@ def allocate_destinations(
 
                 reason = "Unsupported existing storage type"
 
+        elif item_id in RADIOACTIVE_ITEM_IDS:
+
+            if properties is not None:
+
+                reason = "Lead Cask does not support item properties"
+
+            elif (
+                allowed_types is not None
+                and "lead_cask" not in allowed_types
+            ):
+
+                reason = "Lead Cask destination is not allowed"
+
+            else:
+
+                for equipment in equipment_list:
+
+                    if equipment["type"] != "lead_cask":
+                        continue
+
+                    equipment_id = equipment["id"]
+
+                    if (
+                        not equipment.get("is_empty", False)
+                        or equipment_id in used_equipment
+                        or reserved_slots.get(equipment_id, 0) > 0
+                    ):
+                        continue
+
+                    available_space = max(
+                        0,
+                        equipment.get("space", 0)
+                    )
+
+                    if available_space <= 0:
+                        continue
+
+                    allocated = min(
+                        quantity,
+                        available_space
+                    )
+
+                    destination = {
+                        "equipment_id": equipment_id,
+                        "equipment_name": equipment["name"],
+                        "equipment_type": "lead_cask",
+                        "quantity": allocated,
+                        "slot_count": 1,
+                    }
+
+                    used_equipment.add(equipment_id)
+
+                    reason = "Empty Lead Cask"
+
+                    break
+
+                if destination is None:
+                    reason = "No available Lead Cask"
+
         else:
 
             for equipment in equipment_list:
 
                 if equipment["type"] != "warehouse":
+                    continue
+
+                if (
+                    allowed_types is not None
+                    and "warehouse" not in allowed_types
+                ):
                     continue
 
                 equipment_id = equipment["id"]
@@ -367,6 +496,12 @@ def allocate_destinations(
                 for equipment in equipment_list:
 
                     if equipment["type"] != "storage_bin":
+                        continue
+
+                    if (
+                        allowed_types is not None
+                        and "storage_bin" not in allowed_types
+                    ):
                         continue
 
                     equipment_id = equipment["id"]
@@ -456,6 +591,13 @@ def get_destinations(
             "scan_errors": [],
         }
 
+    requests = normalize_requests(items)
+
+    has_radioactive_request = any(
+        request["item_id"] in RADIOACTIVE_ITEM_IDS
+        for request in requests
+    )
+
     equipment_list = [
         equipment
         for equipment in snapshot.get("equipment", [])
@@ -464,16 +606,23 @@ def get_destinations(
             and (
                 allowed_types is None
                 or equipment.get("type") in allowed_types
+                or (
+                    has_radioactive_request
+                    and equipment.get("type") in (
+                        "warehouse",
+                        "storage_bin",
+                        "lead_cask",
+                    )
+                )
             )
         )
     ]
 
-    requests = normalize_requests(items)
-
     results = allocate_destinations(
         equipment_list,
         requests,
-        reserved_slots
+        reserved_slots,
+        allowed_types
     )
 
     success = all(

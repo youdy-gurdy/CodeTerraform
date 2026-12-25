@@ -1,3 +1,4 @@
+
 # ==========================================
 # STORAGE MANAGER
 # TRANSFER ADAPTER REGISTRY
@@ -13,7 +14,11 @@ from .sources import (
     FabricatorSourceAdapter,
     InventorySourceAdapter,
     WarehouseSourceAdapter,
+    LeadCaskSourceAdapter,
+    FuelAssemblerSourceAdapter,
+    DroneCargoSourceAdapter,
 )
+
 from .destinations import (
     CropAutomatorDestinationAdapter,
     TerraformerDestinationAdapter,
@@ -31,7 +36,12 @@ from .destinations import (
     BioLabDestinationAdapter,
     BioExchangeDestinationAdapter,
     WarehouseDestinationAdapter,
+    FuelAssemblerDestinationAdapter,
+    ReactorDestinationAdapter,
+    LeadCaskDestinationAdapter,
+    DroneCargoDestinationAdapter,
 )
+
 from .bio_caster import BioCasterDestinationAdapter
 
 
@@ -40,11 +50,14 @@ SOURCE_ADAPTERS = [
     SeedMakerSourceAdapter(),
     BatteryChargerSourceAdapter(),
     DroneStationSourceAdapter(),
+    DroneCargoSourceAdapter(),
     PioneerSourceAdapter(),
     SmelterSourceAdapter(),
     FabricatorSourceAdapter(),
     InventorySourceAdapter(),
     WarehouseSourceAdapter(),
+    LeadCaskSourceAdapter(),
+    FuelAssemblerSourceAdapter(),
 ]
 
 
@@ -67,6 +80,7 @@ DESTINATION_ADAPTERS = [
     EssenceLiquifierDestinationAdapter(),
     SupplyDockDestinationAdapter(),
     BatteryChargerDestinationAdapter(),
+    DroneCargoDestinationAdapter(),
     PioneerDestinationAdapter(),
     SmelterDestinationAdapter(),
     FabricatorDestinationAdapter(),
@@ -76,6 +90,9 @@ DESTINATION_ADAPTERS = [
     BioExchangeDestinationAdapter(),
     BioCasterDestinationAdapter(),
     WarehouseDestinationAdapter(),
+    FuelAssemblerDestinationAdapter(),
+    ReactorDestinationAdapter(),
+    LeadCaskDestinationAdapter(),
 ]
 
 

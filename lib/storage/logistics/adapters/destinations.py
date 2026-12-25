@@ -1,3 +1,4 @@
+
 # ==========================================
 # STORAGE MANAGER
 # DESTINATION ADAPTERS
@@ -12,7 +13,19 @@ from .common import (
     is_battery_charger,
     is_battery_item,
     get_destination_count,
+    is_drone_cargo,
     transfer_input,
+)
+
+from transport.drone.cargo import (
+    count as drone_cargo_count,
+    space_for as drone_cargo_space_for,
+)
+
+
+RADIOACTIVE_ITEM_IDS = (
+    "raw_uranium",
+    "fuel_rod",
 )
 
 
@@ -1576,4 +1589,356 @@ class BioExchangeDestinationAdapter:
             "destination_capacity": input_capacity,
             "destination_space": available_space,
             "properties": properties,
+        }
+        
+
+class FuelAssemblerDestinationAdapter:
+
+    name = "fuel_assembler"
+
+    def supports(self, equipment):
+
+        return (
+            hasattr(equipment, "input")
+            and hasattr(equipment, "output")
+            and callable(getattr(equipment, "list_recipes", None))
+            and callable(getattr(equipment, "get_recipe", None))
+            and callable(getattr(equipment, "get_recipe_inputs", None))
+            and callable(getattr(equipment, "get_output_count", None))
+        )
+
+    def count(self, equipment, item_id, properties=None):
+
+        return get_item_count(
+            equipment.input,
+            item_id,
+            properties
+        )
+
+    def validate(
+        self,
+        equipment,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        if item_id not in ("raw_uranium", "lead_plate"):
+            return False, "unsupported_fuel_assembler_item", {
+                "item_id": item_id,
+                "required_items": (
+                    "raw_uranium",
+                    "lead_plate",
+                ),
+            }
+
+        if properties is not None:
+            return False, "unsupported_destination_properties", {
+                "item_id": item_id,
+                "properties": properties,
+            }
+
+        try:
+            input_count = equipment.input.count()
+            input_capacity = equipment.input.capacity()
+        except Exception as error:
+            return False, "fuel_assembler_input_read_error", {
+                "error": str(error),
+            }
+
+        if (
+            not isinstance(input_count, int)
+            or isinstance(input_count, bool)
+            or not isinstance(input_capacity, int)
+            or isinstance(input_capacity, bool)
+            or input_count < 0
+            or input_capacity < input_count
+        ):
+            return False, "invalid_input_buffer_state", {
+                "input_count": input_count,
+                "input_capacity": input_capacity,
+            }
+
+        available_space = input_capacity - input_count
+
+        if quantity > available_space:
+            return False, "destination_insufficient_space", {
+                "input_count": input_count,
+                "destination_capacity": input_capacity,
+                "destination_space": available_space,
+                "required": quantity,
+            }
+
+        return True, "ok", {
+            "destination_count": self.count(
+                equipment,
+                item_id,
+                None
+            ),
+            "input_count": input_count,
+            "destination_capacity": input_capacity,
+            "destination_space": available_space,
+        }
+
+
+class ReactorDestinationAdapter:
+
+    name = "reactor"
+
+    def supports(self, equipment):
+
+        return (
+            hasattr(equipment, "input")
+            and hasattr(equipment, "water_in")
+            and callable(getattr(equipment, "set_heat", None))
+            and callable(getattr(equipment, "heat", None))
+            and callable(getattr(equipment, "temperature", None))
+            and callable(getattr(equipment, "fuel_level", None))
+            and callable(getattr(equipment, "power_output", None))
+            and callable(getattr(equipment, "status", None))
+        )
+
+    def count(self, equipment, item_id, properties=None):
+
+        return get_item_count(
+            equipment.input,
+            item_id,
+            properties
+        )
+
+    def validate(
+        self,
+        equipment,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        if item_id != "fuel_rod":
+            return False, "unsupported_reactor_item", {
+                "item_id": item_id,
+                "required_item": "fuel_rod",
+            }
+
+        if properties is not None:
+            return False, "unsupported_destination_properties", {
+                "item_id": item_id,
+                "properties": properties,
+            }
+
+        try:
+            input_count = equipment.input.count()
+            input_capacity = equipment.input.capacity()
+        except Exception as error:
+            return False, "reactor_input_read_error", {
+                "error": str(error),
+            }
+
+        if (
+            not isinstance(input_count, int)
+            or isinstance(input_count, bool)
+            or not isinstance(input_capacity, int)
+            or isinstance(input_capacity, bool)
+            or input_count < 0
+            or input_capacity < input_count
+        ):
+            return False, "invalid_input_buffer_state", {
+                "input_count": input_count,
+                "input_capacity": input_capacity,
+            }
+
+        available_space = input_capacity - input_count
+
+        if quantity > available_space:
+            return False, "destination_insufficient_space", {
+                "input_count": input_count,
+                "destination_capacity": input_capacity,
+                "destination_space": available_space,
+                "required": quantity,
+            }
+
+        return True, "ok", {
+            "destination_count": self.count(
+                equipment,
+                item_id,
+                None
+            ),
+            "input_count": input_count,
+            "destination_capacity": input_capacity,
+            "destination_space": available_space,
+        }
+
+    def transfer(
+        self,
+        source,
+        destination,
+        destination_id,
+        item_id,
+        quantity,
+        properties=None,
+        local_input_slot=None
+    ):
+
+        if local_input_slot is None:
+            return None, None
+
+        if item_id != "fuel_rod":
+            return None, None
+
+        return transfer_input(
+            local_input_slot,
+            source.id,
+            item_id,
+            quantity,
+            properties
+        )
+
+
+class DroneCargoDestinationAdapter:
+
+    name = "drone_cargo"
+
+    def supports(self, equipment):
+
+        return is_drone_cargo(equipment)
+
+    def count(self, equipment, item_id, properties=None):
+
+        if properties is not None:
+            return 0
+
+        if item_id not in RADIOACTIVE_ITEM_IDS:
+            return 0
+
+        return drone_cargo_count(
+            equipment,
+            item_id
+        )
+
+    def validate(
+        self,
+        equipment,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        if item_id not in RADIOACTIVE_ITEM_IDS:
+            return False, "unsupported_radioactive_item", {
+                "item_id": item_id,
+            }
+
+        if properties is not None:
+            return False, "unsupported_destination_properties", {
+                "item_id": item_id,
+                "properties": properties,
+            }
+
+        if not equipment.is_plated():
+            return False, "drone_not_plated", {
+                "drone_id": getattr(equipment, "id", None),
+            }
+
+        try:
+            destination_count = drone_cargo_count(
+                equipment,
+                item_id
+            )
+            destination_space = drone_cargo_space_for(
+                equipment,
+                item_id
+            )
+        except Exception as error:
+            return False, "drone_cargo_read_error", {
+                "error": str(error),
+                "item_id": item_id,
+            }
+
+        if destination_space < quantity:
+            return False, "destination_insufficient_space", {
+                "destination_count": destination_count,
+                "destination_space": destination_space,
+                "required": quantity,
+                "item_id": item_id,
+            }
+
+        return True, "ok", {
+            "destination_count": destination_count,
+            "destination_space": destination_space,
+            "item_id": item_id,
+        }
+
+
+class LeadCaskDestinationAdapter:
+
+    name = "lead_cask"
+
+    def supports(self, equipment):
+
+        return (
+            callable(getattr(equipment, "material", None))
+            and callable(getattr(equipment, "count", None))
+            and callable(getattr(equipment, "capacity", None))
+            and callable(getattr(equipment, "transfer_to", None))
+            and hasattr(equipment, "outpost")
+        )
+
+    def count(self, equipment, item_id, properties=None):
+
+        if properties is not None:
+            return 0
+
+        if item_id not in RADIOACTIVE_ITEM_IDS:
+            return 0
+
+        if equipment.material() not in ("", item_id):
+            return 0
+
+        return equipment.count(item_id)
+
+    def validate(
+        self,
+        equipment,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        if item_id not in RADIOACTIVE_ITEM_IDS:
+            return False, "unsupported_lead_cask_item", {
+                "item_id": item_id,
+                "required_items": RADIOACTIVE_ITEM_IDS,
+            }
+
+        if properties is not None:
+            return False, "unsupported_destination_properties", {
+                "item_id": item_id,
+                "properties": properties,
+            }
+
+        material = equipment.material()
+
+        if material not in ("", item_id):
+            return False, "lead_cask_material_mismatch", {
+                "material": material,
+                "item_id": item_id,
+            }
+
+        current_count = equipment.count(item_id)
+        capacity = equipment.capacity()
+        available_space = capacity - current_count
+
+        if available_space < quantity:
+            return False, "destination_insufficient_space", {
+                "destination_count": current_count,
+                "destination_capacity": capacity,
+                "destination_space": available_space,
+                "required": quantity,
+            }
+
+        return True, "ok", {
+            "destination_count": current_count,
+            "destination_capacity": capacity,
+            "destination_space": available_space,
+            "material": material,
         }

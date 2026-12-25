@@ -1,6 +1,6 @@
 # ==========================================
 # STORAGE MANAGER
-# EQUIPMENT SCANNERS v1.4
+# EQUIPMENT SCANNERS v1.5
 #
 # DESIGN:
 # - Scan storage equipment and inventory.
@@ -132,6 +132,57 @@ def scan_warehouse(equipment):
     }
 
 
+def scan_lead_cask(equipment):
+
+    cask = get_component(equipment["id"])
+
+    material = cask.material()
+    capacity = cask.capacity()
+
+    count = (
+        cask.count(material)
+        if material
+        else 0
+    )
+
+    space = capacity - count
+
+    stacks = []
+
+    if material and count > 0:
+
+        stacks.append({
+            "item_id": material,
+            "count": count,
+            "properties": None,
+        })
+
+    return {
+        "id": equipment["id"],
+        "name": equipment["name"],
+        "type": "lead_cask",
+        "powered": equipment["powered"],
+        "position": equipment["position"],
+        "outpost_id": equipment["outpost_id"],
+        "outpost_name": equipment["outpost_name"],
+        "count": count,
+        "capacity": capacity,
+        "space": space,
+        "fill_percent": (
+            count / capacity * 100
+            if capacity > 0 else 0
+        ),
+        "is_empty": count == 0,
+        "material": material,
+        "slot_count": 1,
+        "empty_slots": 1 if count == 0 else 0,
+        "slot_capacity": capacity,
+        "material_spaces": {},
+        "duplicate_materials": [],
+        "stacks": stacks,
+    }
+
+
 def scan_global_inventory():
 
     inventory = get_component("inventory")
@@ -207,6 +258,11 @@ register_equipment_type(
     "large_warehouse",
     scan_warehouse,
     transfer_source=True
+)
+
+register_equipment_type(
+    "lead_cask",
+    scan_lead_cask
 )
 
 

@@ -8,8 +8,37 @@ from .common import (
     get_item_count,
     is_battery_charger,
     is_battery_item,
+    is_drone_cargo,
+    is_drone_docked_at_outpost,
     transfer_input,
 )
+
+from transport.drone.cargo import (
+    count as drone_cargo_count,
+    load as drone_cargo_load,
+    unload as drone_cargo_unload,
+)
+
+
+RADIOACTIVE_ITEM_IDS = (
+    "raw_uranium",
+    "fuel_rod",
+)
+
+
+def make_drone_transfer_result(moved, requested):
+
+    status = "ok" if moved == requested else "partial"
+
+    return {
+        "status": status,
+        "moved": moved,
+        "message": (
+            "Drone cargo transfer completed"
+            if status == "ok"
+            else "Drone cargo transfer was partial"
+        ),
+    }
 
 
 class CropAutomatorSourceAdapter:
@@ -273,6 +302,113 @@ class DroneStationSourceAdapter:
         )
 
         return result, connection
+
+
+class DroneCargoSourceAdapter:
+
+    name = "drone_cargo"
+
+    def supports(self, equipment):
+
+        return is_drone_cargo(equipment)
+
+    def count(self, equipment, item_id, properties=None):
+
+        if properties is not None:
+            return 0
+
+        if item_id not in RADIOACTIVE_ITEM_IDS:
+            return 0
+
+        return drone_cargo_count(
+            equipment,
+            item_id
+        )
+
+    def validate(
+        self,
+        equipment,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        if item_id not in RADIOACTIVE_ITEM_IDS:
+
+            return False, "unsupported_radioactive_item", {
+                "item_id": item_id,
+            }
+
+        if properties is not None:
+
+            return False, "unsupported_source_properties", {
+                "item_id": item_id,
+                "properties": properties,
+            }
+
+        if not equipment.is_plated():
+
+            return False, "drone_not_plated", {
+                "drone_id": equipment.id,
+            }
+
+        source_count = self.count(
+            equipment,
+            item_id,
+            None
+        )
+
+        if source_count < quantity:
+
+            return False, "insufficient_drone_cargo", {
+                "source_count": source_count,
+                "required": quantity,
+                "item_id": item_id,
+            }
+
+        return True, "ok", {
+            "source_count": source_count,
+            "properties": None,
+        }
+
+    def transfer(
+        self,
+        source,
+        destination,
+        destination_id,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        if properties is not None:
+            return None, None
+
+        if item_id not in RADIOACTIVE_ITEM_IDS:
+            return None, None
+
+        if not callable(getattr(destination, "material", None)):
+            return None, None
+
+        if not hasattr(destination, "outpost"):
+            return None, None
+
+        if not is_drone_docked_at_outpost(
+            source,
+            destination.outpost
+        ):
+            return None, None
+
+        moved = drone_cargo_unload(
+            source,
+            item_id,
+            quantity
+        )
+
+        return make_drone_transfer_result(
+            moved,
+            quantity
+        ), None
 
 
 class BatteryChargerSourceAdapter(PioneerSourceAdapter):
@@ -709,5 +845,213 @@ class SeedMakerSourceAdapter:
             return None, connection
 
         result = source.output.send(item_id, 1, None, "exact")
+
+        return result, connection
+
+
+class LeadCaskSourceAdapter:
+
+    name = "lead_cask"
+
+    def supports(self, equipment):
+
+        return (
+            callable(getattr(equipment, "material", None))
+            and callable(getattr(equipment, "count", None))
+            and callable(getattr(equipment, "capacity", None))
+            and callable(getattr(equipment, "transfer_to", None))
+            and hasattr(equipment, "outpost")
+        )
+
+    def count(self, equipment, item_id, properties=None):
+
+        if properties is not None:
+            return 0
+
+        return equipment.count(item_id)
+
+    def validate(
+        self,
+        equipment,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        if item_id not in RADIOACTIVE_ITEM_IDS:
+
+            return False, "unsupported_radioactive_item", {
+                "item_id": item_id,
+            }
+
+        if properties is not None:
+
+            return False, "unsupported_source_properties", {
+                "item_id": item_id,
+                "properties": properties,
+            }
+
+        material = equipment.material()
+
+        if material != item_id:
+
+            return False, "lead_cask_material_mismatch", {
+                "material": material,
+                "requested_item": item_id,
+            }
+
+        source_count = self.count(
+            equipment,
+            item_id,
+            None
+        )
+
+        if source_count < quantity:
+
+            return False, "insufficient_stock", {
+                "source_count": source_count,
+                "required": quantity,
+                "item_id": item_id,
+            }
+
+        return True, "ok", {
+            "source_count": source_count,
+            "material": material,
+            "properties": None,
+        }
+
+    def transfer(
+        self,
+        source,
+        destination,
+        destination_id,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        if properties is not None:
+            return None, None
+
+        if item_id not in RADIOACTIVE_ITEM_IDS:
+            return None, None
+
+        # Lead Cask -> Drone Cargo
+        if is_drone_cargo(destination):
+
+            if not is_drone_docked_at_outpost(
+                destination,
+                source.outpost
+            ):
+                return None, None
+
+            moved = drone_cargo_load(
+                destination,
+                item_id,
+                quantity
+            )
+
+            return make_drone_transfer_result(
+                moved,
+                quantity
+            ), None
+
+        # Lead Cask -> machine InputSlot
+        if not hasattr(destination, "input"):
+            return None, None
+
+        return transfer_input(
+            destination.input,
+            source.id,
+            item_id,
+            quantity,
+            None
+        )
+
+
+class FuelAssemblerSourceAdapter:
+
+    name = "fuel_assembler"
+
+    def supports(self, equipment):
+
+        return (
+            hasattr(equipment, "input")
+            and hasattr(equipment, "output")
+            and callable(getattr(equipment, "get_output_count", None))
+            and callable(getattr(equipment, "list_recipes", None))
+            and callable(getattr(equipment, "get_recipe", None))
+            and callable(getattr(equipment, "get_recipe_inputs", None))
+        )
+
+    def count(self, equipment, item_id, properties=None):
+
+        return get_item_count(
+            equipment.output,
+            item_id,
+            properties
+        )
+
+    def validate(
+        self,
+        equipment,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        if item_id not in ("fuel_rod", "nuclear_battery"):
+
+            return False, "unsupported_fuel_assembler_output", {
+                "item_id": item_id,
+            }
+
+        source_count = self.count(
+            equipment,
+            item_id,
+            properties
+        )
+
+        if source_count < quantity:
+
+            return False, "insufficient_stock", {
+                "source_count": source_count,
+                "required": quantity,
+                "item_id": item_id,
+                "properties": properties,
+            }
+
+        return True, "ok", {
+            "source_count": source_count,
+            "properties": properties,
+        }
+
+    def transfer(
+        self,
+        source,
+        destination,
+        destination_id,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        if item_id not in ("fuel_rod", "nuclear_battery"):
+            return None, None
+
+        connection = source.output.connect(destination_id)
+
+        if connection.status != "ok":
+            return None, connection
+
+        if source.output.connected_id() != destination_id:
+            return None, connection
+
+        result = source.output.send(
+            item_id,
+            quantity,
+            properties,
+            "exact"
+        )
 
         return result, connection

@@ -1,3 +1,4 @@
+
 # ==========================================
 # STORAGE MANAGER
 # TRANSFER ADAPTERS - COMMON
@@ -131,6 +132,65 @@ def get_empty_charger_slots(charger):
             empty_slots += 1
 
     return empty_slots
+
+
+def is_drone_cargo(equipment):
+
+    cargo = getattr(equipment, "cargo", None)
+
+    if cargo is None:
+        return False
+
+    return (
+        callable(getattr(cargo, "contents", None))
+        and callable(getattr(cargo, "capacity", None))
+        and callable(getattr(cargo, "space_for", None))
+        and callable(getattr(cargo, "load", None))
+        and callable(getattr(cargo, "unload", None))
+        and callable(getattr(equipment, "current_station", None))
+        and callable(getattr(equipment, "is_plated", None))
+    )
+
+
+def is_drone_docked_at_outpost(drone, outpost):
+
+    try:
+
+        if outpost is None:
+            return False
+
+        if not is_drone_cargo(drone):
+            return False
+
+        if not drone.is_plated():
+            return False
+
+        station_id = drone.current_station()
+
+        if not isinstance(station_id, str) or not station_id:
+            return False
+
+        station = get_component(station_id)
+
+        if station is None:
+            return False
+
+        station_outpost = getattr(station, "outpost", None)
+
+        if station_outpost is None:
+            return False
+
+        outpost_id = getattr(outpost, "id", None)
+        station_outpost_id = getattr(station_outpost, "id", None)
+
+        if not outpost_id or not station_outpost_id:
+            return False
+
+        return station_outpost_id == outpost_id
+
+    except Exception:
+
+        return False
 
 
 def transfer_input(
