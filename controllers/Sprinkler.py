@@ -1,15 +1,23 @@
 # ==========================================
-# SPRINKLER CONTROLLER v1.0
+# SPRINKLER CONTROLLER v1.1
 #
 # DESIGN:
 # - Detect the outpost containing this sprinkler.
-# - Automatically detect a water tank in the same outpost.
+# - Automatically detect local water tanks.
+# - Supports:
+#     liquid_tank
+#     bulk_liquid_reservoir
 # - Connect to the first available water tank.
 # - Keep the sprinkler enabled.
 # - Retry water connection periodically.
 # ==========================================
 
 CHECK_INTERVAL = 60
+
+WATER_TANK_TYPES = (
+    "liquid_tank",
+    "bulk_liquid_reservoir"
+)
 
 
 def get_local_outpost():
@@ -29,6 +37,28 @@ def get_local_outpost():
     return None
 
 
+def find_water_tanks(outpost_ref):
+
+    water_tank_ids = []
+
+    for tank_type in WATER_TANK_TYPES:
+
+        for ref in outpost_ref.buildings(tank_type):
+
+            tank = get_component(ref.id)
+
+            if tank is None:
+                continue
+
+            if tank.fluid() != "water":
+                continue
+
+            if ref.id not in water_tank_ids:
+                water_tank_ids.append(ref.id)
+
+    return water_tank_ids
+
+
 def ensure_water_connection():
 
     water_in = self.water_in
@@ -37,17 +67,7 @@ def ensure_water_connection():
     if outpost_ref is None:
         return False
 
-    water_tank_ids = []
-
-    for ref in outpost_ref.buildings("liquid_tank"):
-
-        tank = get_component(ref.id)
-
-        if tank is None:
-            continue
-
-        if tank.fluid() == "water":
-            water_tank_ids.append(ref.id)
+    water_tank_ids = find_water_tanks(outpost_ref)
 
     connected_id = water_in.connected_id()
 
