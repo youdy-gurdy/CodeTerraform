@@ -1,5 +1,5 @@
 # ==========================================
-# CROP AUTOMATOR LOGISTICS v1.1
+# CROP AUTOMATOR LOGISTICS v1.2
 # Manage input materials and output transfers
 # ==========================================
 
@@ -433,58 +433,98 @@ class CropAutomatorLogistics:
             )
             return False
 
-        all_transferred = True
+        if len(destinations) != 1:
+            self.log(
+                "Invalid Storage Manager forage destination count: " +
+                str(len(destinations))
+            )
+            return False
 
-        for destination in destinations:
-            if remaining <= 0:
+        destination = destinations[0]
+        destination_id = destination.get("equipment_id")
+
+        if not destination_id:
+            self.log("Storage Manager returned an invalid forage destination")
+            return False
+
+        selected_equipment = None
+
+        for equipment in snapshot.get("equipment", []):
+            if equipment.get("id") == destination_id:
+                selected_equipment = equipment
                 break
 
-            destination_id = destination["equipment_id"]
-            allocated = min(
-                destination.get("quantity", 0),
-                remaining
+        if selected_equipment is None:
+            self.log(
+                "Selected forage warehouse missing from snapshot: " +
+                str(destination_id)
+            )
+            return False
+
+        fill_percent = selected_equipment.get("fill_percent")
+
+        if (
+            not isinstance(fill_percent, (int, float))
+            or isinstance(fill_percent, bool)
+        ):
+            self.log(
+                "Selected forage warehouse fill level unavailable: " +
+                str(destination_id)
+            )
+            return False
+
+        if fill_percent >= 80:
+            self.log(
+                "Forage warehouse limit reached: " +
+                str(destination_id) +
+                " fill=" + str(fill_percent) + "%"
+            )
+            return False
+
+        allocated = min(
+            destination.get("quantity", 0),
+            remaining
+        )
+
+        if allocated <= 0:
+            self.log("No forage capacity in selected warehouse")
+            return False
+
+        result = execute_transfer(
+            self.machine.id,
+            destination_id,
+            "forage",
+            allocated
+        )
+
+        moved = result.get("moved", 0)
+
+        if (
+            not isinstance(moved, int)
+            or isinstance(moved, bool)
+            or moved < 0
+            or moved > allocated
+        ):
+            moved = 0
+
+        if moved > 0:
+            remaining -= moved
+
+            self.log(
+                "Output transferred: " + str(moved) +
+                " forage to " + destination_id
             )
 
-            if allocated <= 0:
-                continue
-
-            result = execute_transfer(
-                self.machine.id,
-                destination_id,
-                "forage",
-                allocated
+        if (
+            not result.get("success", False)
+            or moved != allocated
+        ):
+            self.log(
+                "Output transfer incomplete: " +
+                str(result.get("status")) +
+                " moved=" + str(moved) +
+                " requested=" + str(allocated)
             )
-
-            moved = result.get("moved", 0)
-
-            if (
-                not isinstance(moved, int)
-                or isinstance(moved, bool)
-                or moved < 0
-                or moved > allocated
-            ):
-                moved = 0
-
-            if moved > 0:
-                remaining -= moved
-
-                self.log(
-                    "Output transferred: " + str(moved) +
-                    " forage to " + destination_id
-                )
-
-            if (
-                not result.get("success", False)
-                or moved != allocated
-            ):
-                all_transferred = False
-
-                self.log(
-                    "Output transfer incomplete: " +
-                    str(result.get("status")) +
-                    " moved=" + str(moved) +
-                    " requested=" + str(allocated)
-                )
 
         if remaining > 0:
             self.log(
@@ -492,7 +532,7 @@ class CropAutomatorLogistics:
             )
             return False
 
-        return all_transferred
+        return True
 
     def ensure_output_space(self, required_space, outpost_id):
         capacity = self.machine.output.capacity()
