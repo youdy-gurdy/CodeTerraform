@@ -1,6 +1,5 @@
-
 # ==========================================
-# OXYGEN GENERATOR CONTROLLER v1.0
+# OXYGEN GENERATOR CONTROLLER v1.1
 #
 # DESIGN:
 # - Connect to a water tank in the same outpost when available.
@@ -36,8 +35,24 @@ def ensure_water_connection():
     outpost = self.outpost
     water_tank_ids = []
 
+    # Normal liquid tanks
     for ref in outpost.buildings("liquid_tank"):
+
         tank = get_component(ref.id)
+
+        if tank is None:
+            continue
+
+        if tank.fluid() == "water":
+            water_tank_ids.append(ref.id)
+
+    # Large liquid tanks
+    for ref in outpost.buildings("bulk_liquid_reservoir"):
+
+        tank = get_component(ref.id)
+
+        if tank is None:
+            continue
 
         if tank.fluid() == "water":
             water_tank_ids.append(ref.id)
