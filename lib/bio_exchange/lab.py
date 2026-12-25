@@ -32,6 +32,16 @@ def get_stack_count(stacks, item_id):
     return total
 
 
+def get_exchange_input_count(exchange, item_id):
+
+    stacks = exchange.input.stacks()
+
+    return get_stack_count(
+        stacks,
+        item_id
+    )
+
+
 def get_caster_material_inventory(lab, caster, item_ids):
 
     warehouses = get_local_warehouses(lab)
@@ -1272,6 +1282,7 @@ def request_caster_recipe(
 
 def request_caster_materials(
     lab,
+    exchange,
     caster,
     order,
     recipe_id,
@@ -1362,6 +1373,11 @@ def request_caster_materials(
             recipe_id
         )
 
+        exchange_input_pending = get_exchange_input_count(
+            exchange,
+            recipe_id
+        )
+
     except Exception as error:
 
         print(
@@ -1373,7 +1389,9 @@ def request_caster_materials(
 
     casts_needed = max(
         0,
-        remaining_outputs - output_pending
+        remaining_outputs
+        - output_pending
+        - exchange_input_pending
     )
 
     if casts_needed <= 0:
@@ -1385,6 +1403,8 @@ def request_caster_materials(
             remaining_outputs,
             "OUTPUT PENDING:",
             output_pending,
+            "EXCHANGE INPUT:",
+            exchange_input_pending,
             "CASTS NEEDED:",
             casts_needed
         )
@@ -1446,6 +1466,8 @@ def request_caster_materials(
         remaining_outputs,
         "CASTER OUTPUT:",
         output_pending,
+        "EXCHANGE INPUT:",
+        exchange_input_pending,
         "CASTS NEEDED:",
         casts_needed,
         "PER CAST:",
@@ -1708,6 +1730,7 @@ def select_fragment_to_collect(
 
                 material_status, material_request_sequence = request_caster_materials(
                     lab,
+                    exchange,
                     caster,
                     order,
                     fragment_id,
@@ -1749,8 +1772,18 @@ def select_fragment_to_collect(
                     caster.output.stacks(),
                     fragment_id
                 )
-            except Exception:
-                pass
+
+                pending += get_exchange_input_count(
+                    exchange,
+                    fragment_id
+                )
+
+            except Exception as error:
+                print(
+                    "BIO EXCHANGE INPUT READ FAILED:",
+                    str(error)
+                )
+                continue
 
             needed = remaining - pending
 
