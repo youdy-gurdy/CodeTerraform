@@ -1,9 +1,11 @@
 # ==========================================
 # PRODUCTION
-# DISPATCH v1.7
+# DISPATCH v1.8
 #
 # DESIGN:
 # - Select production tasks and dispatch validated production requests.
+# - Allow parallel production of the same item.
+# - Reserve in-flight output against inventory targets and storage space.
 # ==========================================
 
 from storage.core.destinations import get_destination
@@ -173,11 +175,17 @@ def calculate_batches(
     worker_status,
     smelter_capacity,
     stop_threshold,
+    reserved_output=None,
     storage_cache=None
 ):
 
     if not validate_recipe(recipe_data):
         return 0
+
+    if reserved_output is None:
+        reserved_output = {}
+
+    reserved_quantity = reserved_output.get(item_id, 0)
 
     inputs = recipe_data.get("inputs", {})
     totals = inventory.get("material_totals", {})
@@ -192,6 +200,11 @@ def calculate_batches(
 
     if storage is None:
 
+        # Without a known storage target, do not dispatch
+        # another request for an item already in production.
+        if reserved_quantity > 0:
+            return 0
+
         # No storage capacity available.
         batches_needed = None
 
@@ -201,7 +214,7 @@ def calculate_batches(
         storage_space = storage.get("space", 0)
         capacity = storage.get("capacity", 0)
 
-        if capacity <= 0 or storage_space <= 0:
+        if capacity <= 0:
             return 0
 
         target_count = int(
@@ -210,10 +223,20 @@ def calculate_batches(
 
         needed_count = max(
             0,
-            target_count - current_count
+            target_count
+            - current_count
+            - reserved_quantity
         )
 
         if needed_count <= 0:
+            return 0
+
+        available_storage_space = max(
+            0,
+            storage_space - reserved_quantity
+        )
+
+        if available_storage_space <= 0:
             return 0
 
         batches_needed = (
@@ -221,7 +244,7 @@ def calculate_batches(
         ) // output_count
 
         batches_by_storage = (
-            storage_space // output_count
+            available_storage_space // output_count
         )
 
         batches_needed = min(
@@ -315,7 +338,7 @@ def select_task(
     machine,
     active_items,
     target_items,
-    dispatched_items,
+    reserved_output,
     destination_retry_after,
     worker_status,
     smelter_recipes,
@@ -341,9 +364,6 @@ def select_task(
         if item_id not in target_items:
             continue
 
-        if item_id in dispatched_items:
-            continue
-
         recipe_data = get_machine_recipe(
             machine,
             item_id,
@@ -364,6 +384,7 @@ def select_task(
         )
 
         if storage is None:
+
             fill = -1.0
 
         else:
@@ -388,6 +409,7 @@ def select_task(
             worker_status,
             smelter_capacity,
             stop_threshold,
+            reserved_output,
             storage_cache
         )
 

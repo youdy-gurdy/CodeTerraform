@@ -324,13 +324,19 @@ while True:
             )
 
             # ----------------------------------
-            # 6. Prepare dispatched item list
+            # 6. Prepare output reservations
             # ----------------------------------
 
-            dispatched_items = {
-                request["item"]
-                for request in active_requests.values()
-            }
+            reserved_output = {}
+
+            for request in active_requests.values():
+
+                item_id = request["item"]
+
+                reserved_output[item_id] = (
+                    reserved_output.get(item_id, 0)
+                    + request.get("expected_output", 0)
+                )
 
             # Share one material snapshot across all dispatches.
             dispatch_inventory = dict(inventory)
@@ -386,7 +392,7 @@ while True:
 
                     else:
 
-                        reserved_output = {}
+                        manual_reserved_output = {}
 
                         for request in active_requests.values():
 
@@ -395,8 +401,8 @@ while True:
 
                             item_id = request["item"]
 
-                            reserved_output[item_id] = (
-                                reserved_output.get(item_id, 0)
+                            manual_reserved_output[item_id] = (
+                                manual_reserved_output.get(item_id, 0)
                                 + request["expected_output"]
                             )
 
@@ -408,7 +414,7 @@ while True:
                             worker_status,
                             SMELTER_CAPACITY,
                             active_requests,
-                            reserved_output,
+                            manual_reserved_output,
                             storage_cache
                         )
 
@@ -443,6 +449,14 @@ while True:
                                         - required * task["count"]
                                     )
 
+                                item_id = task["item"]
+
+                                reserved_output[item_id] = (
+                                    reserved_output.get(item_id, 0)
+                                    + task["count"]
+                                    * task["recipe_data"]["output_count"]
+                                )
+
                                 order["status"] = "in_progress"
                                 continue
 
@@ -456,7 +470,7 @@ while True:
                     machine,
                     SMELTER_ITEMS + FABRICATOR_BULK_ITEMS,
                     target_items,
-                    dispatched_items,
+                    reserved_output,
                     destination_retry_after,
                     worker_status,
                     SMELTER_RECIPES,
@@ -477,7 +491,7 @@ while True:
                         machine,
                         FABRICATOR_STOCK_ITEMS,
                         target_items,
-                        dispatched_items,
+                        reserved_output,
                         destination_retry_after,
                         worker_status,
                         SMELTER_RECIPES,
@@ -524,7 +538,13 @@ while True:
                         - required * task["count"]
                     )
 
-                dispatched_items.add(task["item"])
+                item_id = task["item"]
+
+                reserved_output[item_id] = (
+                    reserved_output.get(item_id, 0)
+                    + task["count"]
+                    * task["recipe_data"]["output_count"]
+                )
 
         # ----------------------------------
         # 8. Status logging
