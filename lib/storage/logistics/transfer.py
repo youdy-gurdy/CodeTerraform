@@ -1314,6 +1314,138 @@ def execute_transfer_auto(
     return result
 
 
+def execute_drone_cargo_transfer_auto(
+    source_id,
+    item_id,
+    quantity,
+    properties=None
+):
+
+    if (
+        not isinstance(quantity, int)
+        or isinstance(quantity, bool)
+        or quantity <= 0
+    ):
+        return make_result(
+            False,
+            "invalid_quantity",
+            "Quantity must be a positive integer"
+        )
+
+    if item_id not in RADIOACTIVE_ITEM_IDS or properties is not None:
+        return make_result(
+            False,
+            "unsupported_item",
+            "Drone Cargo radioactive transfer requires properties=None",
+            item_id=item_id,
+            properties=properties
+        )
+
+    source = get_component(source_id)
+
+    if source is None:
+        return make_result(
+            False,
+            "source_missing",
+            "Drone Cargo source is unavailable",
+            source_id=source_id
+        )
+
+    adapter = get_source_adapter(source)
+
+    if adapter is None or adapter.name != "drone_cargo":
+        return make_result(
+            False,
+            "unsupported_source",
+            "Source is not Drone Cargo",
+            source_id=source_id
+        )
+
+    station_id = source.current_station()
+    station = get_component(station_id) if station_id else None
+    outpost = get_value(station, "outpost")
+    outpost_id = get_value(outpost, "id")
+
+    if not outpost_id:
+        return make_result(
+            False,
+            "source_outpost_missing",
+            "Drone Cargo must be docked at an Outpost",
+            source_id=source_id
+        )
+
+    allocation = get_destination(
+        outpost_id,
+        item_id,
+        quantity,
+        None,
+        ("lead_cask",)
+    )
+
+    if not isinstance(allocation, dict):
+        return make_result(
+            False,
+            "invalid_destination_result",
+            "Destination Manager returned an invalid result",
+            outpost_id=outpost_id,
+            item_id=item_id
+        )
+
+    allocated = allocation.get("allocated", 0)
+    destinations = allocation.get("destinations", [])
+
+    if (
+        not isinstance(allocated, int)
+        or isinstance(allocated, bool)
+        or allocated <= 0
+        or allocated > quantity
+        or len(destinations) != 1
+        or destinations[0].get("equipment_type") != "lead_cask"
+    ):
+        return make_result(
+            False,
+            "destination_unavailable",
+            allocation.get("reason", "No valid Lead Cask capacity available"),
+            source_id=source_id,
+            outpost_id=outpost_id,
+            item_id=item_id,
+            requested=quantity,
+            allocated=allocated
+        )
+
+    destination_id = destinations[0].get("equipment_id")
+
+    if not destination_id:
+        return make_result(
+            False,
+            "invalid_destination",
+            "Lead Cask equipment ID is missing",
+            outpost_id=outpost_id,
+            item_id=item_id
+        )
+
+    result = execute_transfer(
+        source_id,
+        destination_id,
+        item_id,
+        allocated,
+        None
+    )
+
+    result.update({
+        "source_id": source_id,
+        "outpost_id": outpost_id,
+        "destination_id": destination_id,
+        "destination_type": "lead_cask",
+        "item_id": item_id,
+        "requested": quantity,
+        "allocated": allocated,
+        "unallocated": allocation.get("unallocated", quantity - allocated),
+    })
+
+    return result
+
+
 def resolve_pioneer_destination(
     outpost_id,
     item_id,

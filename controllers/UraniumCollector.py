@@ -1,14 +1,13 @@
-
 # ==========================================
 # URANIUM COLLECTOR v1.0
 #
 # DESIGN:
-# - Read completed weather events from Data Archive.
-# - Fly to reconstructed deposit coordinates.
+# - Read ready coordinates from WeatherDataCollector.
+# - Fly to the supplied coordinate.
 # - Collect weather residue using self.collect().
 # - Refuel at Drone Service Station.
-# - Deliver cargo through Depot unload permission.
-# - Let Storage Manager route raw uranium to Lead Cask.
+# - Deliver raw uranium through Storage Manager to Lead Cask.
+# - Mark weather events recovered only after confirmed delivery.
 # - Persist completed event IDs across restarts.
 # ==========================================
 
@@ -22,16 +21,13 @@ OUTPOST_ID = "outpost_18"
 WEATHER_STATE_KEY = "weather.uranium.events"
 COLLECTOR_STATE_KEY = "uranium.collector.events"
 
-DRONE_STATION_TYPES = (
-    "drone_station",
-    "drone_station_large",
-)
-
 THROTTLE = 1.0
 REFUEL_TARGET = 1.0
 
 POLL_INTERVAL = 5
 ARCHIVE_RETRY_INTERVAL = 1
+
+MAX_COMPLETED_EVENTS = 100
 
 
 # ==========================================
@@ -44,7 +40,7 @@ if notebook is None:
     raise RuntimeError("Data Archive unavailable")
 
 
-from transport.drone import client
+from storage.logistics.transfer import execute_drone_cargo_transfer_auto
 from transport.drone.status import is_stalled as drone_is_stalled
 
 
@@ -86,6 +82,25 @@ def validate_collector_state(state):
     return True
 
 
+def trim_completed_events(state):
+
+    if not validate_collector_state(state):
+        return state
+
+    completed = state["completed"]
+
+    excess = len(completed) - MAX_COMPLETED_EVENTS
+
+    if excess > 0:
+
+        old_ids = list(completed.keys())[:excess]
+
+        for event_id in old_ids:
+            del completed[event_id]
+
+    return state
+
+
 def initialize_collector_state():
 
     state = notebook.get(
@@ -106,10 +121,7 @@ def initialize_collector_state():
                 updater
             )
 
-            status = get_value(
-                result,
-                "status"
-            )
+            status = get_value(result, "status")
 
             if status == "busy":
                 sleep(ARCHIVE_RETRY_INTERVAL)
@@ -133,7 +145,39 @@ def initialize_collector_state():
             "Invalid Uranium Collector state"
         )
 
-    return state
+    def maintenance(state):
+
+        if not validate_collector_state(state):
+            return state
+
+        return trim_completed_events(state)
+
+    while True:
+
+        result = notebook.transaction(
+            COLLECTOR_STATE_KEY,
+            create_initial_state(),
+            maintenance
+        )
+
+        status = get_value(result, "status")
+
+        if status == "busy":
+            sleep(ARCHIVE_RETRY_INTERVAL)
+            continue
+
+        if status != "ok":
+            raise RuntimeError(
+                "Collector state maintenance failed: "
+                + str(status)
+            )
+
+        break
+
+    return notebook.get(
+        COLLECTOR_STATE_KEY,
+        None
+    )
 
 
 def is_event_completed(event_id):
@@ -160,7 +204,7 @@ def mark_event_completed(event_id):
 
         state["completed"][event_id] = True
 
-        return state
+        return trim_completed_events(state)
 
     while True:
 
@@ -170,10 +214,7 @@ def mark_event_completed(event_id):
             updater
         )
 
-        status = get_value(
-            result,
-            "status"
-        )
+        status = get_value(result, "status")
 
         if status == "busy":
             sleep(ARCHIVE_RETRY_INTERVAL)
@@ -189,7 +230,78 @@ def mark_event_completed(event_id):
 
 
 # ==========================================
-# WEATHER ARCHIVE
+# WEATHER ARCHIVE STATUS
+# ==========================================
+
+def mark_weather_event_recovered(event_id):
+
+    def updater(state):
+
+        if not isinstance(state, dict):
+            return state
+
+        events = state.get("events")
+
+        if not isinstance(events, dict):
+            return state
+
+        event = events.get(event_id)
+
+        if not isinstance(event, dict):
+            return state
+
+        if event.get("status") == "ready":
+            event["status"] = "recovered"
+
+        return state
+
+    while True:
+
+        result = notebook.transaction(
+            WEATHER_STATE_KEY,
+            {"version": 1, "events": {}},
+            updater
+        )
+
+        status = get_value(result, "status")
+
+        if status == "busy":
+            sleep(ARCHIVE_RETRY_INTERVAL)
+            continue
+
+        if status != "ok":
+            print(
+                "WEATHER ARCHIVE UPDATE FAILED:",
+                event_id,
+                status
+            )
+            return False
+
+        break
+
+    state = notebook.get(
+        WEATHER_STATE_KEY,
+        None
+    )
+
+    if not isinstance(state, dict):
+        return False
+
+    events = state.get("events")
+
+    if not isinstance(events, dict):
+        return False
+
+    event = events.get(event_id)
+
+    return (
+        isinstance(event, dict)
+        and event.get("status") == "recovered"
+    )
+
+
+# ==========================================
+# READY COORDINATES
 # ==========================================
 
 def get_ready_events(skipped_event_ids=None):
@@ -217,11 +329,10 @@ def get_ready_events(skipped_event_ids=None):
         if not isinstance(event, dict):
             continue
 
-        # Only dust storms are uranium collection targets.
-        if not event_id.startswith("storm_dust_"):
+        if event.get("status") != "ready":
             continue
 
-        if event.get("status") != "ready":
+        if not event_id.startswith("storm_dust_"):
             continue
 
         if event_id in skipped_event_ids:
@@ -278,17 +389,13 @@ def is_stalled():
 # COMPONENT RESOLUTION
 # ==========================================
 
-def resolve_components():
+def resolve_service_station():
 
     outpost = get_component(OUTPOST_ID)
 
     if outpost is None:
         print("OUTPOST NOT FOUND:", OUTPOST_ID)
-        return None, None
-
-    # --------------------------------------
-    # Drone Service Station
-    # --------------------------------------
+        return None
 
     service_refs = outpost.buildings(
         "drone_service_station"
@@ -301,7 +408,7 @@ def resolve_components():
             len(service_refs)
         )
 
-        return None, None
+        return None
 
     service_station = get_component(
         service_refs[0].id
@@ -312,41 +419,9 @@ def resolve_components():
         or service_station.type_id != "drone_service_station"
     ):
         print("SERVICE STATION INVALID")
-        return None, None
+        return None
 
-    # --------------------------------------
-    # Drone Station
-    # --------------------------------------
-
-    station_refs = []
-
-    for station_type in DRONE_STATION_TYPES:
-
-        station_refs.extend(
-            outpost.buildings(station_type)
-        )
-
-    if len(station_refs) != 1:
-
-        print(
-            "INVALID DRONE STATION COUNT:",
-            len(station_refs)
-        )
-
-        return None, None
-
-    depot_station = get_component(
-        station_refs[0].id
-    )
-
-    if (
-        depot_station is None
-        or depot_station.type_id not in DRONE_STATION_TYPES
-    ):
-        print("DRONE STATION INVALID")
-        return None, None
-
-    return service_station, depot_station
+    return service_station
 
 
 # ==========================================
@@ -437,12 +512,10 @@ def return_to_service(service_station):
 
 
 # ==========================================
-# TRAVEL TO WEATHER COORDINATE
+# TRAVEL
 # ==========================================
 
 def travel_to_coordinate(x, y):
-
-    position = self.position()
 
     if (
         self.current_station() == ""
@@ -542,115 +615,91 @@ def get_cargo_count(item_id):
     return contents.get(item_id, 0)
 
 
-def unload_all_cargo():
+def deliver_cargo():
+
+    items = get_cargo_items()
+
+    if not items:
+        return True
+
+    if items != ["raw_uranium"]:
+        print(
+            "UNEXPECTED DRONE CARGO:",
+            items
+        )
+        return False
+
+    self.set_status(
+        "Delivering uranium to Lead Cask"
+    )
 
     while True:
 
         items = get_cargo_items()
 
         if not items:
+            print("LEAD CASK DELIVERY COMPLETED")
             return True
 
-        made_progress = False
+        if items != ["raw_uranium"]:
+            print(
+                "UNEXPECTED DRONE CARGO:",
+                items
+            )
+            return False
 
-        for item_id in items:
+        before = get_cargo_count("raw_uranium")
 
-            before = get_cargo_count(item_id)
-
-            if before <= 0:
-                continue
-
-            self.cargo.unload(
-                item_id,
+        if (
+            not isinstance(before, int)
+            or isinstance(before, bool)
+            or before <= 0
+        ):
+            print(
+                "INVALID URANIUM CARGO COUNT:",
                 before
             )
-
-            after = get_cargo_count(item_id)
-
-            if after < before:
-                made_progress = True
-
-            if after > 0 and after >= before:
-
-                print(
-                    "CARGO UNLOAD MADE NO PROGRESS:",
-                    item_id,
-                    after
-                )
-
-                return False
-
-        if not made_progress:
             return False
 
-
-# ==========================================
-# DEPOT DELIVERY
-# ==========================================
-
-def deliver_cargo(depot_station):
-
-    if not get_cargo_items():
-        return True
-
-    if self.current_station() != depot_station.id:
-
-        action = self.go_to_station(
-            depot_station.id
+        result = execute_drone_cargo_transfer_auto(
+            self.id,
+            "raw_uranium",
+            before,
+            None
         )
 
-        if action.status != "ok":
-
+        if not get_value(result, "success", False):
             print(
-                "DEPOT TRAVEL FAILED:",
-                action.status,
-                action.message
+                "LEAD CASK DELIVERY FAILED:",
+                get_value(result, "status"),
+                get_value(result, "message")
             )
-
             return False
 
-        result = self.set_throttle(
-            THROTTLE
-        )
+        moved = get_value(result, "moved", 0)
+        after = get_cargo_count("raw_uranium")
 
-        if result.status != "ok":
-            print("DEPOT TRAVEL THROTTLE FAILED")
+        if (
+            moved != get_value(result, "allocated")
+            or before - after != moved
+            or after >= before
+        ):
+            print(
+                "LEAD CASK DELIVERY VERIFICATION FAILED:",
+                "before=", before,
+                "moved=", moved,
+                "after=", after
+            )
             return False
-
-        if not wait_for_station(depot_station.id):
-            return False
-
-    print(
-        "DEPOT ARRIVED:",
-        depot_station.id
-    )
-
-    self.set_status(
-        "Waiting for radioactive cargo unload permission"
-    )
-
-    if not client.unload_with_permission(
-        self,
-        depot_station.id,
-        unload_all_cargo,
-        POLL_INTERVAL
-    ):
-
-        print("DEPOT CARGO DELIVERY FAILED")
-        return False
-
-    print("DEPOT CARGO DELIVERY COMPLETED")
-
-    return True
 
 
 # ==========================================
-# COLLECT WEATHER RESIDUE
+# COLLECT
 # ==========================================
 
 def collect_at_coordinate():
 
-    collected_raw_uranium = 0
+    collected = False
 
     while True:
 
@@ -671,54 +720,38 @@ def collect_at_coordinate():
                 "item_id"
             )
 
-            collected = get_value(
+            amount = get_value(
                 result,
                 "collected",
                 0
             )
 
             print(
-                "WEATHER RESIDUE COLLECTED:",
+                "RESIDUE COLLECTED:",
                 item_id,
-                collected
+                amount
             )
 
-            # Count only raw uranium.
             if (
                 item_id == "raw_uranium"
-                and isinstance(collected, (int, float))
-                and collected > 0
+                and isinstance(amount, (int, float))
+                and amount > 0
             ):
-                collected_raw_uranium += collected
+                collected = True
 
             continue
 
         if status == "nothing_here":
 
-            if collected_raw_uranium > 0:
-
-                print(
-                    "RAW URANIUM COLLECTION COMPLETE:",
-                    collected_raw_uranium
-                )
-
+            if collected:
                 return "complete"
-
-            print(
-                "NO RAW URANIUM COLLECTED AT COORDINATE"
-            )
 
             return "empty"
 
         if status == "no_cargo_space":
-
-            print("CARGO FULL AT WEATHER COORDINATE")
             return "full"
 
-        if status in (
-            "moving",
-            "busy",
-        ):
+        if status in ("moving", "busy"):
 
             sleep(POLL_INTERVAL)
             continue
@@ -732,18 +765,18 @@ def collect_at_coordinate():
 
 
 # ==========================================
-# PROCESS ONE EVENT
+# PROCESS ONE COORDINATE
 # ==========================================
 
 def process_event(
     event,
-    service_station,
-    depot_station
+    service_station
 ):
 
     event_id = event["event_id"]
     x = event["x"]
     y = event["y"]
+    collected_any = get_cargo_count("raw_uranium") > 0
 
     print(
         "STARTING URANIUM EVENT:",
@@ -753,7 +786,6 @@ def process_event(
         y
     )
 
-    # Ensure full fuel before flight.
     if not return_to_service(service_station):
         return False
 
@@ -767,39 +799,34 @@ def process_event(
         if result == "error":
             return False
 
-        # No uranium was collected.
-        # Keep the event pending and let the main
-        # loop try other events before retrying it.
         if result == "empty":
 
-            print(
-                "EVENT LEFT PENDING:",
-                event_id
-            )
-
-            return "empty"
-
-        # Mark complete only after raw uranium
-        # was collected and the coordinate is empty.
-        if result == "complete":
-
-            mark_event_completed(event_id)
-
-            print(
-                "WEATHER EVENT COMPLETED:",
-                event_id
-            )
+            if not collected_any:
+                print(
+                    "EVENT LEFT PENDING:",
+                    event_id
+                )
+                return "empty"
 
             break
 
-        # If cargo is full, deliver and revisit
-        # the same coordinate.
+        if result == "complete":
+
+            collected_any = True
+            break
+
         if result == "full":
+
+            if get_cargo_count("raw_uranium") <= 0:
+                print("CARGO FULL WITHOUT RAW URANIUM")
+                return False
+
+            collected_any = True
 
             if not return_to_service(service_station):
                 return False
 
-            if not deliver_cargo(depot_station):
+            if not deliver_cargo():
                 return False
 
             if not return_to_service(service_station):
@@ -808,12 +835,28 @@ def process_event(
             if not travel_to_coordinate(x, y):
                 return False
 
-    # Return to service after completing the event.
     if not return_to_service(service_station):
         return False
 
-    if not deliver_cargo(depot_station):
+    if not deliver_cargo():
         return False
+
+    if get_cargo_items():
+        print(
+            "CARGO REMAINS AFTER DELIVERY:",
+            get_cargo_items()
+        )
+        return False
+
+    if not mark_weather_event_recovered(event_id):
+        return False
+
+    mark_event_completed(event_id)
+
+    print(
+        "WEATHER EVENT RECOVERED:",
+        event_id
+    )
 
     return True
 
@@ -824,10 +867,8 @@ def process_event(
 
 def run():
 
-    print("=== URANIUM COLLECTOR v1.0 ===")
+    print("=== URANIUM COLLECTOR v1.2 ===")
     print("OUTPOST:", OUTPOST_ID)
-    print("WEATHER ARCHIVE:", WEATHER_STATE_KEY)
-    print("COLLECTOR ARCHIVE:", COLLECTOR_STATE_KEY)
 
     if not self.is_plated():
 
@@ -852,30 +893,23 @@ def run():
 
     initialize_collector_state()
 
-    service_station, depot_station = resolve_components()
+    service_station = resolve_service_station()
 
-    if (
-        service_station is None
-        or depot_station is None
-    ):
-
+    if service_station is None:
         print("COMPONENT RESOLUTION FAILED")
         return
 
     print("SERVICE STATION:", service_station.id)
-    print("DRONE STATION:", depot_station.id)
 
-    # Deliver cargo left aboard after a restart.
+    # Deliver raw uranium left aboard after a restart.
     if get_cargo_items():
 
         if not return_to_service(service_station):
             return
 
-        if not deliver_cargo(depot_station):
+        if not deliver_cargo():
             return
 
-    # Events that returned "empty" are skipped
-    # until all currently ready events have been checked.
     skipped_event_ids = set()
 
     while True:
@@ -887,15 +921,6 @@ def run():
         if not events:
 
             if skipped_event_ids:
-
-                print(
-                    "NO COLLECTIBLE URANIUM FOUND IN CURRENT EVENT PASS"
-                )
-
-                print(
-                    "PENDING EVENTS WILL BE RETRIED"
-                )
-
                 skipped_event_ids.clear()
 
             self.set_status(
@@ -909,8 +934,7 @@ def run():
 
         result = process_event(
             event,
-            service_station,
-            depot_station
+            service_station
         )
 
         if result == "empty":
