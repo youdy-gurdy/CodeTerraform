@@ -40,13 +40,14 @@ RADIOACTIVE_ITEM_IDS = (
 RADIOACTIVE_TRANSFER_ROUTES = {
     "raw_uranium": (
         ("lead_cask", "fuel_assembler"),
+        ("lead_cask", "supply_dock"),
         ("lead_cask", "drone_cargo"),
         ("drone_cargo", "lead_cask"),
     ),
     "fuel_rod": (
         ("fuel_assembler", "lead_cask"),
+        ("lead_cask", "supply_dock"),
         ("lead_cask", "reactor"),
-        ("fuel_assembler", "supply_dock"),
         ("lead_cask", "drone_cargo"),
         ("drone_cargo", "lead_cask"),
     ),

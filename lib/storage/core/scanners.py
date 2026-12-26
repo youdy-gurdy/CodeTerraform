@@ -262,7 +262,8 @@ register_equipment_type(
 
 register_equipment_type(
     "lead_cask",
-    scan_lead_cask
+    scan_lead_cask,
+    transfer_source=True   
 )
 
 
