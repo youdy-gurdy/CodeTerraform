@@ -1,13 +1,13 @@
 {
-  "outpost_6": {
+  "outpost_8": {
     "name": "Infrastructure Factory",
-    "outpost_id": "outpost_6",
+    "outpost_id": "outpost_8",
     "smelter_items": [
-      "cobalt_ingot",
-      "glass",
       "iron_ingot",
-      "lead_ingot",
-      "titanium_ingot"
+      "glass",
+      "titanium_ingot",
+      "cobalt_ingot",
+      "lead_ingot"
     ],
     "fabricator_items": {
       "bulk": [
@@ -27,19 +27,19 @@
         "power_line_bridge",
         "water_pump",
         "oil_pump",
-        "thermal_cap_kit"
+        "thermal_cap_kit",
+        "tank_lining",
+        "oil_pump_upgrade_pack_mk2",
+        "smelter_upgrade_pack_mk2",
+        "fabricator_upgrade_pack_mk2"
       ],
       "on_demand": [
         "exotic_gas_cap_kit",
         "exotic_spring_tap_kit",
         "garbage_disposal_kit",
-        "smelter_pack_mk2",
-        "fabricator_pack_mk2",
-        "oil_pump_pack_mk2",
         "oxygen_upgrade_pack_mk4",
         "heat_upgrade_pack_mk4",
         "pressure_upgrade_pack_mk4",
-        "tank_lining",
         "lead_cask",
         "shield_plating",
         "lightning_rod_kit"
@@ -47,16 +47,16 @@
     },
     "fabricator_byproduct_items": []
   },
-  "outpost_7": {
+  "outpost_10": {
     "name": "Advanced Manufacturing",
-    "outpost_id": "outpost_7",
+    "outpost_id": "outpost_10",
     "smelter_items": [
       "cobalt_ingot",
       "glass",
       "iron_ingot",
       "rare_earth_core",
-      "neutronium_bar",
-      "titanium_ingot"
+      "titanium_ingot",
+      "neutronium_bar"
     ],
     "fabricator_items": {
       "bulk": [
@@ -69,37 +69,105 @@
         "battery_cell",
         "turbine_rotor",
         "lubricant",
-        "rubber"
+        "rubber",
+        "tank_lining"
       ],
       "stock": [
         "mining_drill_kit",
+        "mining_drill_industrial_kit",
+        "mining_drill_heavy_kit",
         "drone_station_kit",
         "drone_service_station_kit",
         "drone_small",
         "electric_thruster",
         "cargo_pod_small",
-        "battery_pack"
-      ],
-      "on_demand": [
-        "smelter_pack_mk3",
-        "fabricator_pack_mk3",
-        "mining_drill_industrial_kit",
-        "mining_drill_heavy_kit",
+        "battery_pack",
         "drone_station_kit_medium",
         "drone_station_kit_large",
         "drone_medium",
-        "drone_large",
-        "heli_thruster",
         "cargo_pod_medium",
         "cargo_pod_large",
+        "drone_large",
+        "smelter_upgrade_pack_mk3",
+        "fabricator_upgrade_pack_mk3",
+        "heli_thruster",
         "oil_tank_small",
         "oil_tank_medium",
-        "oil_tank_large",
-        "neutron_capacitor"
-      ]
+        "oil_tank_large"
+      ],
+      "on_demand": []
     },
     "fabricator_byproduct_items": [
       "tar"
+    ]
+  },
+  "outpost_17": {
+    "name": "Bio Production",
+    "outpost_id": "outpost_17",
+    "smelter_items": [
+      "iron_ingot",
+      "glass",
+      "titanium_ingot",
+      "cobalt_ingot",
+      "rare_earth_core",
+      "neutronium_bar"
+    ],
+    "fabricator_items": {
+      "bulk": [
+        "liquid_pipe_segment",
+        "pressure_valve",
+        "machine_frame",
+        "circuit_panel",
+        "control_unit",
+        "battery_cell",
+        "plastic",
+        "coolant_loop",
+        "neutron_capacitor",
+        "fertilizer",
+        "fertilizer_mk2",
+        "fertilizer_mk3",
+        "growth_accelerant",
+        "yield_amplifier"
+      ],
+      "stock": [
+        "tar"
+      ],
+      "on_demand": [
+        "reinforced_biopolymer",
+        "enrichment_compound",
+        "seed_maker_kit",
+        "plant_terraformer_kit",
+        "grow_lamp_kit",
+        "sprinkler_kit",
+        "dispenser_kit",
+        "plant_terraformer_upgrade_pack_mk2",
+        "grow_lamp_pack_mk2",
+        "grow_lamp_pack_mk3",
+        "sprinkler_pack_mk2",
+        "sprinkler_pack_mk3",
+        "feed_maker_pack_mk2",
+        "habitat_pack_mk2"
+      ]
+    },
+    "fabricator_byproduct_items": []
+  },
+  "outpost_18": {
+    "name": "Nuclear Power Plant",
+    "outpost_id": "outpost_18",
+    "smelter_items": [
+      "lead_ingot"
+    ],
+    "fabricator_items": {
+      "bulk": [
+        "lead_plate"
+      ],
+      "stock": [],
+      "on_demand": []
+    },
+    "fabricator_byproduct_items": [],
+    "fuel_assembler_items": [
+      "fuel_rod",
+      "nuclear_battery"
     ]
   }
 }

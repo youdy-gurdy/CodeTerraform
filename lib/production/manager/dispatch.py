@@ -1,11 +1,6 @@
 # ==========================================
 # PRODUCTION
-# DISPATCH v1.8
-#
-# DESIGN:
-# - Select production tasks and dispatch validated production requests.
-# - Allow parallel production of the same item.
-# - Reserve in-flight output against inventory targets and storage space.
+# DISPATCH v1.9
 # ==========================================
 
 from storage.core.destinations import get_destination
@@ -78,9 +73,7 @@ def set_destination_cooldown(
     retry_delay
 ):
 
-    destination_retry_after[item_id] = (
-        cycle + retry_delay
-    )
+    destination_retry_after[item_id] = cycle + retry_delay
 
 
 def is_destination_retry_ready(
@@ -143,6 +136,36 @@ def get_fabricator_capacity(machine):
     return max(0, capacity - used)
 
 
+def get_fuel_assembler_capacity(machine):
+
+    machine_object = machine.get("object")
+
+    if machine_object is None:
+        return 0
+
+    try:
+        stockpile = machine_object.get_stockpile() or {}
+        used = sum(stockpile.values())
+
+    except Exception as error:
+
+        print(
+            "FUEL ASSEMBLER CAPACITY READ ERROR:",
+            machine["id"],
+            str(error)
+        )
+
+        return 0
+
+    if (
+        not isinstance(used, (int, float))
+        or isinstance(used, bool)
+    ):
+        return 0
+
+    return max(0, 40 - used)
+
+
 def get_machine_input_capacity(
     machine,
     worker_status,
@@ -162,6 +185,9 @@ def get_machine_input_capacity(
             0,
             smelter_capacity - current_input
         )
+
+    if machine["type"] == "fuel_assembler":
+        return get_fuel_assembler_capacity(machine)
 
     return get_fabricator_capacity(machine)
 
@@ -200,12 +226,9 @@ def calculate_batches(
 
     if storage is None:
 
-        # Without a known storage target, do not dispatch
-        # another request for an item already in production.
         if reserved_quantity > 0:
             return 0
 
-        # No storage capacity available.
         batches_needed = None
 
     else:
@@ -252,9 +275,6 @@ def calculate_batches(
             batches_by_storage
         )
 
-    # Fluid-only recipes:
-    # Fluids are supplied automatically.
-    # Use the storage target without solid input limits.
     if not inputs:
 
         if batches_needed is None:
@@ -271,9 +291,7 @@ def calculate_batches(
         smelter_capacity
     )
 
-    input_per_batch = sum(
-        inputs.values()
-    )
+    input_per_batch = sum(inputs.values())
 
     if input_per_batch <= 0:
         return 0
@@ -301,12 +319,14 @@ def calculate_batches(
         return 0
 
     if batches_needed is None:
+
         batches = min(
             batches_by_machine,
             batches_by_material
         )
 
     else:
+
         batches = min(
             batches_needed,
             batches_by_machine,
@@ -320,7 +340,8 @@ def get_machine_recipe(
     machine,
     item_id,
     smelter_recipes,
-    fabricator_recipes
+    fabricator_recipes,
+    fuel_assembler_recipes=None
 ):
 
     if machine["type"] == "smelter":
@@ -328,6 +349,9 @@ def get_machine_recipe(
 
     if machine["type"] == "fabricator":
         return fabricator_recipes.get(item_id)
+
+    if machine["type"] == "fuel_assembler":
+        return (fuel_assembler_recipes or {}).get(item_id)
 
     return None
 
@@ -347,7 +371,8 @@ def select_task(
     smelter_capacity,
     start_threshold,
     stop_threshold,
-    storage_cache=None
+    storage_cache=None,
+    fuel_assembler_recipes=None
 ):
 
     candidates = []
@@ -368,7 +393,8 @@ def select_task(
             machine,
             item_id,
             smelter_recipes,
-            fabricator_recipes
+            fabricator_recipes,
+            fuel_assembler_recipes
         )
 
         if recipe_data is None:
@@ -384,7 +410,6 @@ def select_task(
         )
 
         if storage is None:
-
             fill = -1.0
 
         else:
@@ -456,7 +481,8 @@ def select_manual_task(
         machine,
         item_id,
         inventory.get("smelter_recipes", {}),
-        inventory.get("fabricator_recipes", {})
+        inventory.get("fabricator_recipes", {}),
+        inventory.get("fuel_assembler_recipes", {})
     )
 
     if recipe_data is None or not validate_recipe(recipe_data):
@@ -543,7 +569,6 @@ def select_manual_task(
         )
 
     else:
-
         batches_by_storage = batches_needed
 
     batches = min(
@@ -621,7 +646,6 @@ def check_output_destination(
         return None
 
     destination = destinations[0]
-
     equipment_id = destination.get("equipment_id")
 
     if not equipment_id:
@@ -813,7 +837,9 @@ def dispatch_task(
     active_requests[machine_id] = request
 
     if destination["slot_count"] > 0:
+
         equipment_id = destination["equipment_id"]
+
         _reserved_destination_slots[equipment_id] = (
             _reserved_destination_slots.get(equipment_id, 0)
             + destination["slot_count"]

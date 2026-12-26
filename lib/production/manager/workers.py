@@ -1,9 +1,6 @@
 # ==========================================
 # PRODUCTION
-# WORKERS v1.0
-#
-# DESIGN:
-# - Manage worker status, availability, and equipment discovery.
+# WORKERS v1.1
 # ==========================================
 
 
@@ -126,7 +123,11 @@ def get_equipment(
 
     machines = []
 
-    for machine_type in ("smelter", "fabricator"):
+    for machine_type in (
+        "smelter",
+        "fabricator",
+        "fuel_assembler",
+    ):
 
         try:
 
@@ -148,7 +149,10 @@ def get_equipment(
                     "object": None,
                 }
 
-                if machine_type == "fabricator":
+                if machine_type in (
+                    "fabricator",
+                    "fuel_assembler",
+                ):
 
                     try:
                         machine_entry["object"] = get_component(
@@ -158,7 +162,8 @@ def get_equipment(
                     except Exception as error:
 
                         print(
-                            "FABRICATOR COMPONENT ERROR:",
+                            "MACHINE COMPONENT ERROR:",
+                            machine_type,
                             machine_id,
                             str(error)
                         )

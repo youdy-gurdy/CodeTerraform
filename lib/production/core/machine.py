@@ -1,12 +1,6 @@
 # ==========================================
 # PRODUCTION
-# MACHINE ADAPTER v1.5
-#
-# DESIGN:
-# - Provide a unified interface for production machines.
-# - Abstract machine-specific access.
-# - Clear orphan inputs when required fluids are unavailable.
-# - Automatically connect Fabricator fluid inputs.
+# MACHINE ADAPTER v1.6
 # ==========================================
 
 from production.logistics.input_loader import load_recipe_inputs
@@ -335,8 +329,8 @@ class BaseMachineAdapter:
             buffer_type = buffer["type"]
             slot = buffer["slot"]
 
-            status[buffer_type + "_count"] = slot_total(buffer["slot"])
-            status[buffer_type + "_items"] = slot_item_summary(buffer["slot"])
+            status[buffer_type + "_count"] = slot_total(slot)
+            status[buffer_type + "_items"] = slot_item_summary(slot)
 
         return status
 
@@ -380,6 +374,7 @@ class FabricatorAdapter(BaseMachineAdapter):
             "liquid_tank",
         ):
             for ref in outpost.buildings(building_type):
+
                 if ref.id in water_tank_ids:
                     continue
 
@@ -405,7 +400,6 @@ class FabricatorAdapter(BaseMachineAdapter):
             return False, "No water tank found in outpost"
 
         target_id = water_tank_ids[0]
-
         result = self.machine.water_in.connect(target_id)
 
         if getattr(result, "status", None) != "ok":
@@ -433,6 +427,7 @@ class FabricatorAdapter(BaseMachineAdapter):
         steam_tank_ids = []
 
         for ref in outpost.buildings("gas_tank"):
+
             tank = get_component(ref.id)
 
             if tank.fluid() == "steam":
@@ -447,7 +442,6 @@ class FabricatorAdapter(BaseMachineAdapter):
             return False, "No steam tank found in outpost"
 
         target_id = steam_tank_ids[0]
-
         result = self.machine.steam_in.connect(target_id)
 
         if getattr(result, "status", None) != "ok":
@@ -479,6 +473,7 @@ class FabricatorAdapter(BaseMachineAdapter):
             "liquid_tank",
         ):
             for ref in outpost.buildings(building_type):
+
                 if ref.id in oil_tank_ids:
                     continue
 
@@ -504,7 +499,6 @@ class FabricatorAdapter(BaseMachineAdapter):
             return False, "No oil tank found in outpost"
 
         target_id = oil_tank_ids[0]
-
         result = self.machine.oil_in.connect(target_id)
 
         if getattr(result, "status", None) != "ok":
@@ -595,6 +589,59 @@ class SmelterAdapter(BaseMachineAdapter):
             input_state["items"],
             input_state["count"],
             input_state["capacity"],
+        )
+
+    def get_output_buffers(self):
+
+        return [
+            {
+                "type": "main",
+                "slot": self.machine.output,
+            },
+        ]
+
+
+class FuelAssemblerAdapter(BaseMachineAdapter):
+
+    INPUT_CAPACITY = 40
+
+    def outpost_id(self):
+        return self.machine.outpost.id
+
+    def get_current_recipe_info(self):
+        return get_current_recipe_info(self.machine)
+
+    def get_input_state(self):
+
+        items = self.machine.get_stockpile() or {}
+
+        count = sum(items.values())
+
+        return {
+            "count": count,
+            "capacity": self.INPUT_CAPACITY,
+            "items": items,
+        }
+
+    def load_inputs(self, recipe, batches):
+
+        input_state = self.get_input_state()
+
+        source_types_by_item = {
+            "raw_uranium": ("lead_cask",),
+            "lead_plate": ("warehouse", "large_warehouse"),
+        }
+
+        return load_recipe_inputs(
+            self.machine_id(),
+            self.outpost_id(),
+            recipe.inputs,
+            batches,
+            input_state["items"],
+            input_state["count"],
+            input_state["capacity"],
+            local_input_slot=self.machine.input,
+            source_types_by_item=source_types_by_item
         )
 
     def get_output_buffers(self):

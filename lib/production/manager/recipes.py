@@ -1,9 +1,5 @@
 # ==========================================
-# PRODUCTION RECIPES v1.1
-#
-# DESIGN:
-# - Load shared recipes from machines at one configured outpost.
-# - Avoid scanning the entire Outpost Network.
+# PRODUCTION RECIPES v1.2
 # ==========================================
 
 
@@ -22,9 +18,14 @@ def _find_recipe_machines(outpost_id):
     found = {
         "smelter": None,
         "fabricator": None,
+        "fuel_assembler": None,
     }
 
-    for machine_type in ("smelter", "fabricator"):
+    for machine_type in (
+        "smelter",
+        "fabricator",
+        "fuel_assembler",
+    ):
 
         for building in outpost.buildings(machine_type):
 
@@ -99,9 +100,21 @@ def load_recipes(outpost_id):
         "fabricator",
     )
 
+    fuel_assembler_recipes = {}
+
+    fuel_assembler_source = recipe_machines["fuel_assembler"]
+
+    if fuel_assembler_source is not None:
+
+        fuel_assembler_recipes = _collect_recipes(
+            fuel_assembler_source["machine"],
+            "fuel_assembler",
+        )
+
     return {
         "smelter_recipes": smelter_recipes,
         "fabricator_recipes": fabricator_recipes,
+        "fuel_assembler_recipes": fuel_assembler_recipes,
         "sources": {
             "smelter": {
                 "machine_id": recipe_machines["smelter"]["machine_id"],
@@ -111,5 +124,13 @@ def load_recipes(outpost_id):
                 "machine_id": recipe_machines["fabricator"]["machine_id"],
                 "outpost_id": recipe_machines["fabricator"]["outpost_id"],
             },
+            "fuel_assembler": (
+                {
+                    "machine_id": fuel_assembler_source["machine_id"],
+                    "outpost_id": fuel_assembler_source["outpost_id"],
+                }
+                if fuel_assembler_source is not None
+                else None
+            ),
         },
     }

@@ -1,9 +1,10 @@
 # ==========================================
-# PRODUCTION MANAGER v1.9
+# PRODUCTION MANAGER v2.0
 #
 # DESIGN:
 # - Manage production for one configured factory.
 # - Evaluate every available machine each cycle.
+# - Support Smelter, Fabricator, and Fuel Assembler.
 # - Keep worker monitoring independent from task selection.
 # - Fall back to automatic production when a manual order
 #   cannot currently be produced.
@@ -42,7 +43,7 @@ from production.manager.recipes import load_recipes
 
 
 # Change this value for each Production Manager.
-FACTORY_KEY = "outpost_8"
+FACTORY_KEY = "outpost_18"
 
 
 POLL_INTERVAL = 1
@@ -89,6 +90,7 @@ if not isinstance(OUTPOST_ID, str) or not OUTPOST_ID:
 
 SMELTER_ITEMS = factory.get("smelter_items", [])
 FABRICATOR_CONFIG = factory.get("fabricator_items")
+FUEL_ASSEMBLER_ITEMS = factory.get("fuel_assembler_items", [])
 
 if not isinstance(SMELTER_ITEMS, list):
     raise RuntimeError("Invalid smelter_items configuration")
@@ -118,13 +120,16 @@ for group_name, items in (
     ("fabricator_items.bulk", FABRICATOR_BULK_ITEMS),
     ("fabricator_items.stock", FABRICATOR_STOCK_ITEMS),
     ("fabricator_items.on_demand", FABRICATOR_ON_DEMAND_ITEMS),
+    ("fuel_assembler_items", FUEL_ASSEMBLER_ITEMS),
 ):
+
     if not isinstance(items, list):
         raise RuntimeError(
             "Invalid production item list: " + group_name
         )
 
     for item_id in items:
+
         if not isinstance(item_id, str) or not item_id:
             raise RuntimeError(
                 "Invalid production item in " + group_name
@@ -141,10 +146,24 @@ if len(fabricator_item_groups) != len(set(fabricator_item_groups)):
         "Fabricator items must not appear in multiple groups"
     )
 
+if len(FUEL_ASSEMBLER_ITEMS) != len(set(FUEL_ASSEMBLER_ITEMS)):
+    raise RuntimeError(
+        "Fuel Assembler items must not contain duplicates"
+    )
+
+for item_id in FUEL_ASSEMBLER_ITEMS:
+
+    if item_id not in ("fuel_rod", "nuclear_battery"):
+        raise RuntimeError(
+            "Unsupported Fuel Assembler item: " + item_id
+        )
+
+
 ACTIVE_PRODUCTION_ITEMS = (
     SMELTER_ITEMS
     + FABRICATOR_BULK_ITEMS
     + FABRICATOR_STOCK_ITEMS
+    + FUEL_ASSEMBLER_ITEMS
 )
 
 
@@ -158,7 +177,20 @@ recipes = load_recipes(OUTPOST_ID)
 
 SMELTER_RECIPES = recipes["smelter_recipes"]
 FABRICATOR_RECIPES = recipes["fabricator_recipes"]
+FUEL_ASSEMBLER_RECIPES = recipes["fuel_assembler_recipes"]
 RECIPE_SOURCES = recipes["sources"]
+
+if FUEL_ASSEMBLER_ITEMS and not FUEL_ASSEMBLER_RECIPES:
+    raise RuntimeError(
+        "Fuel Assembler items configured but no Fuel Assembler recipes found"
+    )
+
+for item_id in FUEL_ASSEMBLER_ITEMS:
+
+    if item_id not in FUEL_ASSEMBLER_RECIPES:
+        raise RuntimeError(
+            "Fuel Assembler recipe unavailable: " + item_id
+        )
 
 
 comms = get_component("comms")
@@ -206,13 +238,14 @@ def is_machine_available(machine):
     )
 
 
-print("=== PRODUCTION MANAGER v1.9 ===")
+print("=== PRODUCTION MANAGER v2.0 ===")
 print("FACTORY:", FACTORY_KEY)
 print("OUTPOST:", OUTPOST_ID)
 print("SMELTER ITEMS:", len(SMELTER_ITEMS))
 print("FABRICATOR BULK ITEMS:", len(FABRICATOR_BULK_ITEMS))
 print("FABRICATOR STOCK ITEMS:", len(FABRICATOR_STOCK_ITEMS))
 print("FABRICATOR ON-DEMAND ITEMS:", len(FABRICATOR_ON_DEMAND_ITEMS))
+print("FUEL ASSEMBLER ITEMS:", FUEL_ASSEMBLER_ITEMS)
 print("STOCK THRESHOLDS:", STOCK_START_THRESHOLD, STOCK_STOP_THRESHOLD)
 print("STATUS CHANNEL:", STATUS_CHANNEL)
 print("RESULT CHANNEL:", RESULT_CHANNEL)
@@ -235,6 +268,17 @@ print(
     "RECIPES:",
     len(FABRICATOR_RECIPES)
 )
+
+if RECIPE_SOURCES["fuel_assembler"] is not None:
+
+    print(
+        "FUEL ASSEMBLER RECIPE SOURCE:",
+        RECIPE_SOURCES["fuel_assembler"]["machine_id"],
+        "OUTPOST:",
+        RECIPE_SOURCES["fuel_assembler"]["outpost_id"],
+        "RECIPES:",
+        len(FUEL_ASSEMBLER_RECIPES)
+    )
 
 
 while True:
@@ -347,6 +391,9 @@ while True:
 
             dispatch_inventory["smelter_recipes"] = SMELTER_RECIPES
             dispatch_inventory["fabricator_recipes"] = FABRICATOR_RECIPES
+            dispatch_inventory["fuel_assembler_recipes"] = (
+                FUEL_ASSEMBLER_RECIPES
+            )
 
             # Reserve inputs for requests not yet accepted.
             for request in active_requests.values():
@@ -464,11 +511,22 @@ while True:
                 # Automatic production
                 # ----------------------------------
 
+                if machine_type == "fuel_assembler":
+
+                    machine_active_items = FUEL_ASSEMBLER_ITEMS
+
+                else:
+
+                    machine_active_items = (
+                        SMELTER_ITEMS
+                        + FABRICATOR_BULK_ITEMS
+                    )
+
                 task = select_task(
                     dispatch_inventory,
                     equipment,
                     machine,
-                    SMELTER_ITEMS + FABRICATOR_BULK_ITEMS,
+                    machine_active_items,
                     target_items,
                     reserved_output,
                     destination_retry_after,
@@ -479,7 +537,8 @@ while True:
                     SMELTER_CAPACITY,
                     START_THRESHOLD,
                     STOP_THRESHOLD,
-                    storage_cache
+                    storage_cache,
+                    FUEL_ASSEMBLER_RECIPES
                 )
 
                 # Fabricator stock uses separate thresholds.
@@ -500,7 +559,8 @@ while True:
                         SMELTER_CAPACITY,
                         STOCK_START_THRESHOLD,
                         STOCK_STOP_THRESHOLD,
-                        storage_cache
+                        storage_cache,
+                        FUEL_ASSEMBLER_RECIPES
                     )
 
                     if stock_task is not None and (

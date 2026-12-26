@@ -1,11 +1,6 @@
 # ==========================================
 # PRODUCTION
-# INPUT LOADER v1.2
-#
-# DESIGN:
-# - Load recipe inputs from the assigned outpost.
-# - Validate material availability and input capacity.
-# - Transfer required inputs without reservations.
+# INPUT LOADER v1.3
 # ==========================================
 
 from storage.core.query import get_outposts_snapshot
@@ -14,7 +9,11 @@ from storage.logistics.transfer import execute_transfer
 from production.utils.transfer import transfer_succeeded
 
 
-def _find_item_sources(equipment_list, item_id):
+def _find_item_sources(
+    equipment_list,
+    item_id,
+    allowed_source_types=None
+):
 
     sources = []
 
@@ -23,6 +22,14 @@ def _find_item_sources(equipment_list, item_id):
         equipment_id = equipment.get("id")
 
         if not equipment_id:
+            continue
+
+        equipment_type = equipment.get("type")
+
+        if (
+            allowed_source_types is not None
+            and equipment_type not in allowed_source_types
+        ):
             continue
 
         count = 0
@@ -43,7 +50,7 @@ def _find_item_sources(equipment_list, item_id):
         sources.append({
             "id": equipment_id,
             "name": equipment.get("name", equipment_id),
-            "type": equipment.get("type"),
+            "type": equipment_type,
             "count": count
         })
 
@@ -57,7 +64,9 @@ def load_recipe_inputs(
     batch_count,
     input_items,
     input_total,
-    input_capacity
+    input_capacity,
+    local_input_slot=None,
+    source_types_by_item=None
 ):
 
     if (
@@ -87,9 +96,7 @@ def load_recipe_inputs(
     ):
         return False, "Invalid input capacity"
 
-    snapshot = get_outposts_snapshot(
-        [outpost_id]
-    )
+    snapshot = get_outposts_snapshot([outpost_id])
 
     if (
         not isinstance(snapshot, dict)
@@ -98,10 +105,7 @@ def load_recipe_inputs(
     ):
         return False, "Inventory scan failed"
 
-    if outpost_id not in snapshot.get(
-        "scanned_outposts",
-        []
-    ):
+    if outpost_id not in snapshot.get("scanned_outposts", []):
         return False, "Outpost not found in inventory snapshot"
 
     equipment_list = [
@@ -126,7 +130,6 @@ def load_recipe_inputs(
             return False, "Invalid recipe input quantity"
 
         required_total = required_per_batch * batch_count
-
         current = input_items.get(item_id, 0)
 
         if (
@@ -157,9 +160,15 @@ def load_recipe_inputs(
         if missing <= 0:
             continue
 
+        allowed_types = None
+
+        if isinstance(source_types_by_item, dict):
+            allowed_types = source_types_by_item.get(item_id)
+
         sources = _find_item_sources(
             equipment_list,
-            item_id
+            item_id,
+            allowed_types
         )
 
         available = sum(
@@ -220,7 +229,9 @@ def load_recipe_inputs(
                 source["id"],
                 machine_id,
                 item_id,
-                amount
+                amount,
+                None,
+                local_input_slot=local_input_slot
             )
 
             if not transfer_succeeded(result, amount):
