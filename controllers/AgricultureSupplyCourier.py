@@ -1,18 +1,10 @@
 # ==========================================
-# AGRICULTURE SUPPLY COURIER v1.0
+# AGRICULTURE SUPPLY COURIER v1.2
 #
 # DESIGN:
-# - Monitor agriculture supply stocks at the home outpost.
-# - Travel to the source Depot when any home stock is below threshold.
-# - Check source Warehouse stocks before departure.
-# - Recheck home and source stocks after arriving at the source Depot.
-# - Request only the amount needed and available.
-# - Load supplied materials from the Drone Station.
-# - Retry loading existing Drone Station output when necessary.
-# - Skip unavailable materials and continue with the next material.
-# - Do not travel when no supplies are available or loaded.
-# - Deliver all loaded materials to the home Drone Station.
-# - Repeat continuously.
+# - Replenish low agriculture supplies from a remote Warehouse.
+# - Transport materials via Depot and recover partial deliveries.
+# - Recharge and repeat continuously.
 # ==========================================
 
 from storage.core.query import (
@@ -30,6 +22,7 @@ from transport.drone import (
 from transport.drone.depot.communication import (
     send_supply_request,
     receive_response,
+    get_response_type,
     validate_response,
 )
 
@@ -405,6 +398,27 @@ def request_material(
             sleep(POLL_INTERVAL)
             continue
 
+        if not response.get("success"):
+
+            print(
+                "AGRICULTURE SUPPLY RESPONSE ERROR:",
+                response.get("status")
+            )
+
+            return 0
+
+        message = response.get("message")
+
+        if not isinstance(message, dict):
+
+            print("INVALID AGRICULTURE SUPPLY RESPONSE")
+            return 0
+
+        # The result channel is shared by different response types.
+        # Ignore unrelated valid messages and keep waiting.
+        if get_response_type(response) != "supply_result":
+            continue
+
         validated = validate_response(
             response,
             "supply_result",
@@ -546,7 +560,7 @@ def load_existing_station_output(
 ):
 
     loaded_total = 0
-    output_total = 0
+    remaining_output_total = 0
 
     for material_id in MATERIALS:
 
@@ -562,8 +576,6 @@ def load_existing_station_output(
 
         if output_stock is None:
             return None
-
-        output_total += output_stock
 
         if output_stock <= 0:
             continue
@@ -585,6 +597,7 @@ def load_existing_station_output(
         )
 
         if load_quantity <= 0:
+            remaining_output_total += output_stock
             continue
 
         loaded = load_material(
@@ -596,7 +609,17 @@ def load_existing_station_output(
 
         loaded_total += loaded
 
-    return loaded_total, output_total
+        remaining_output = get_station_output_count(
+            source_station,
+            material_id
+        )
+
+        if remaining_output is None:
+            return None
+
+        remaining_output_total += remaining_output
+
+    return loaded_total, remaining_output_total
 
 
 # ==========================================
@@ -607,41 +630,37 @@ def unload_materials(drone):
 
     for material_id in MATERIALS:
 
-        while True:
+        remaining = cargo.count(
+            drone,
+            material_id
+        )
 
-            remaining = cargo.count(
-                drone,
-                material_id
-            )
+        if remaining <= 0:
+            continue
 
-            if remaining <= 0:
-                break
+        moved = cargo.unload(
+            drone,
+            material_id,
+            remaining
+        )
 
-            moved = cargo.unload(
-                drone,
+        after = cargo.count(
+            drone,
+            material_id
+        )
+
+        if after > 0 and (moved <= 0 or after >= remaining):
+
+            print(
+                "AGRICULTURE SUPPLY UNLOAD PAUSED:",
                 material_id,
-                remaining
+                after
             )
 
-            after = cargo.count(
-                drone,
-                material_id
-            )
-
-            if after <= 0:
-                break
-
-            if moved <= 0 or after >= remaining:
-
-                print(
-                    "AGRICULTURE SUPPLY UNLOAD MADE NO PROGRESS:",
-                    material_id,
-                    after
-                )
-
-                return False
-
-    return True
+    # A full Drone Station is a temporary capacity limit.
+    # End this unload session so the Depot can transfer its
+    # output to the Warehouse, then retry with the remaining cargo.
+    return not is_stalled(drone)
 
 
 # ==========================================
@@ -661,6 +680,95 @@ def has_cargo(drone):
     return False
 
 
+def wait_for_home_output_empty(
+    drone,
+    home_station
+):
+
+    drone.set_status(
+        "Waiting for home Depot automatic delivery"
+    )
+
+    while True:
+
+        if is_stalled(drone):
+
+            print(
+                "HOME DEPOT OUTPUT WAIT STOPPED:",
+                drone.status()
+            )
+
+            return False
+
+        try:
+
+            stacks = home_station.output.stacks()
+
+        except Exception as error:
+
+            print(
+                "HOME DEPOT OUTPUT CHECK FAILED:",
+                str(error)
+            )
+
+            sleep(POLL_INTERVAL)
+            continue
+
+        if not stacks:
+            return True
+
+        sleep(POLL_INTERVAL)
+
+
+def wait_for_home_docking(
+    drone,
+    home_station
+):
+
+    drone.set_status(
+        "Waiting for home Drone Station docking confirmation"
+    )
+
+    while True:
+
+        if is_stalled(drone):
+
+            print(
+                "HOME STATION DOCK WAIT STOPPED:",
+                drone.status()
+            )
+
+            return False
+
+        if drone.current_station() != home_station.id:
+
+            print(
+                "HOME STATION DOCK CONFIRMATION LOST:",
+                drone.current_station()
+            )
+
+            return False
+
+        try:
+
+            docked_ids = home_station.get_docked()
+
+        except Exception as error:
+
+            print(
+                "HOME STATION DOCK CHECK FAILED:",
+                str(error)
+            )
+
+            sleep(POLL_INTERVAL)
+            continue
+
+        if drone.id in docked_ids:
+            return True
+
+        sleep(POLL_INTERVAL)
+
+
 def deliver_to_home(
     drone,
     home_station
@@ -669,37 +777,57 @@ def deliver_to_home(
     if not has_cargo(drone):
         return True
 
-    if not navigation.travel_to_station(
-        drone,
-        home_station.id,
-        THROTTLE,
-        POLL_INTERVAL
-    ):
+    while has_cargo(drone):
 
-        print(
-            "HOME STATION TRAVEL FAILED:",
-            drone.status()
+        # Wait until the previous unload batch has been moved
+        # from the Drone Station Output into Warehouse storage.
+        if not wait_for_home_output_empty(
+            drone,
+            home_station
+        ):
+
+            return False
+
+        # Travel back and wait for the station's own docking list
+        # to confirm the Drone before requesting permission.
+        if not navigation.travel_to_station(
+            drone,
+            home_station.id,
+            THROTTLE,
+            POLL_INTERVAL
+        ):
+
+            print(
+                "HOME STATION REDOCK FAILED:",
+                drone.status()
+            )
+
+            return False
+
+        if not wait_for_home_docking(
+            drone,
+            home_station
+        ):
+
+            return False
+
+        print("HOME DRONE STATION DOCKED")
+
+        drone.set_status(
+            "Waiting for agriculture supply unload permission"
         )
 
-        return False
+        result = client.unload_with_permission(
+            drone,
+            home_station.id,
+            lambda: unload_materials(drone),
+            POLL_INTERVAL
+        )
 
-    print("HOME DRONE STATION ARRIVED")
+        if not result:
 
-    drone.set_status(
-        "Waiting for agriculture supply unload permission"
-    )
-
-    result = client.unload_with_permission(
-        drone,
-        home_station.id,
-        lambda: unload_materials(drone),
-        POLL_INTERVAL
-    )
-
-    if not result:
-
-        print("AGRICULTURE SUPPLY DELIVERY FAILED")
-        return False
+            print("AGRICULTURE SUPPLY DELIVERY FAILED")
+            return False
 
     print("AGRICULTURE SUPPLY DELIVERY COMPLETED")
 
@@ -712,7 +840,7 @@ def deliver_to_home(
 
 def run(drone):
 
-    print("=== AGRICULTURE SUPPLY COURIER v1.0 ===")
+    print("=== AGRICULTURE SUPPLY COURIER v1.2 ===")
 
     print("HOME OUTPOST:", HOME_OUTPOST_ID)
     print("SOURCE OUTPOST:", SOURCE_OUTPOST_ID)
@@ -758,6 +886,7 @@ def run(drone):
         return
 
     at_source = False
+    pending_station_output = False
 
     while True:
 
@@ -824,6 +953,7 @@ def run(drone):
                 continue
 
             existing_loaded, existing_output = existing_load
+            pending_station_output = existing_output > 0
 
             if existing_loaded > 0:
 
@@ -875,27 +1005,31 @@ def run(drone):
         # before traveling.
         # ----------------------------------
 
-        source_counts = get_source_material_counts()
-
-        if source_counts is None:
-
-            sleep(POLL_INTERVAL)
-            continue
-
         available_materials = []
 
-        for material_id in needs_replenishment:
+        if pending_station_output:
+            available_materials = list(needs_replenishment)
 
-            source_stock = source_counts[material_id]
+        else:
+            source_counts = get_source_material_counts()
 
-            print(
-                "SOURCE AGRICULTURE SUPPLY STOCK:",
-                material_id,
-                source_stock
-            )
+            if source_counts is None:
 
-            if source_stock > 0:
-                available_materials.append(material_id)
+                sleep(POLL_INTERVAL)
+                continue
+
+            for material_id in needs_replenishment:
+
+                source_stock = source_counts[material_id]
+
+                print(
+                    "SOURCE AGRICULTURE SUPPLY STOCK:",
+                    material_id,
+                    source_stock
+                )
+
+                if source_stock > 0:
+                    available_materials.append(material_id)
 
         if not available_materials:
 
@@ -1079,9 +1213,18 @@ def run(drone):
                     supplied
                 )
 
-                continue
+            else:
+                loaded_total += loaded
 
-            loaded_total += loaded
+            remaining_output = get_station_output_count(
+                source_station,
+                material_id
+            )
+
+            if remaining_output is None:
+                pending_station_output = True
+            elif remaining_output > 0:
+                pending_station_output = True
 
         # ----------------------------------
         # Stay at source when nothing loaded.
