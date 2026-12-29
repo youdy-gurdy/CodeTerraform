@@ -1,14 +1,8 @@
 # ==========================================
-# URANIUM COLLECTION v1.0
+# URANIUM COLLECTION v1.1
 #
-# DESIGN:
-# - Read ready uranium events from Weather Archive.
-# - Collect weather residue at recorded coordinates.
-# - Refuel at Drone Service Station.
-# - Dock at Drone Station before direct Lead Cask delivery.
-# - Transfer radioactive cargo directly to Lead Cask.
-# - Mark events recovered only after confirmed delivery.
-# - Persist completed event IDs across restarts.
+# COLLECT URANIUM FROM WEATHER EVENTS
+# DELIVER URANIUM TO LEAD CASK
 # ==========================================
 
 from storage.logistics.transfer import execute_drone_cargo_transfer_auto
@@ -29,7 +23,10 @@ REFUEL_TARGET = 1.0
 POLL_INTERVAL = 5
 ARCHIVE_RETRY_INTERVAL = 1
 
-MAX_COMPLETED_EVENTS = 100
+COORDINATE_ARRIVAL_TOLERANCE = 2.0
+
+# Residue lifetime is 48 game hours after storm dissipation.
+URANIUM_RESIDUE_LIFETIME = 48.0
 
 
 # ==========================================
@@ -66,186 +63,14 @@ def is_stalled(drone):
 
 
 # ==========================================
-# COLLECTOR STATE
+# WEATHER ARCHIVE STATUS
 # ==========================================
 
-def create_initial_state():
-
-    return {
-        "version": 1,
-        "completed": {},
-    }
-
-
-def validate_collector_state(state):
-
-    if not isinstance(state, dict):
-        return False
-
-    if state.get("version") != 1:
-        return False
-
-    if not isinstance(state.get("completed"), dict):
-        return False
-
-    return True
-
-
-def trim_completed_events(state):
-
-    if not validate_collector_state(state):
-        return state
-
-    completed = state["completed"]
-
-    excess = len(completed) - MAX_COMPLETED_EVENTS
-
-    if excess > 0:
-
-        old_ids = list(completed.keys())[:excess]
-
-        for event_id in old_ids:
-            del completed[event_id]
-
-    return state
-
-
-def initialize_collector_state(notebook, state_key):
-
-    state = notebook.get(
-        state_key,
-        None
-    )
-
-    if state is None:
-
-        def updater(current):
-            return create_initial_state()
-
-        while True:
-
-            result = notebook.transaction(
-                state_key,
-                create_initial_state(),
-                updater
-            )
-
-            status = get_value(result, "status")
-
-            if status == "busy":
-                sleep(ARCHIVE_RETRY_INTERVAL)
-                continue
-
-            if status != "ok":
-                raise RuntimeError(
-                    "Collector state initialization failed: "
-                    + str(status)
-                )
-
-            break
-
-        state = notebook.get(
-            state_key,
-            None
-        )
-
-    if not validate_collector_state(state):
-        raise RuntimeError(
-            "Invalid Uranium Collector state"
-        )
-
-    def maintenance(state):
-
-        if not validate_collector_state(state):
-            return state
-
-        return trim_completed_events(state)
-
-    while True:
-
-        result = notebook.transaction(
-            state_key,
-            create_initial_state(),
-            maintenance
-        )
-
-        status = get_value(result, "status")
-
-        if status == "busy":
-            sleep(ARCHIVE_RETRY_INTERVAL)
-            continue
-
-        if status != "ok":
-            raise RuntimeError(
-                "Collector state maintenance failed: "
-                + str(status)
-            )
-
-        break
-
-    return notebook.get(
-        state_key,
-        None
-    )
-
-
-def is_event_completed(notebook, state_key, event_id):
-
-    state = notebook.get(
-        state_key,
-        None
-    )
-
-    if not validate_collector_state(state):
-        return False
-
-    return bool(
-        state["completed"].get(event_id, False)
-    )
-
-
-def mark_event_completed(notebook, state_key, event_id):
-
-    def updater(state):
-
-        if not validate_collector_state(state):
-            return state
-
-        state["completed"][event_id] = True
-
-        return trim_completed_events(state)
-
-    while True:
-
-        result = notebook.transaction(
-            state_key,
-            create_initial_state(),
-            updater
-        )
-
-        status = get_value(result, "status")
-
-        if status == "busy":
-            sleep(ARCHIVE_RETRY_INTERVAL)
-            continue
-
-        if status != "ok":
-            raise RuntimeError(
-                "Collector event update failed: "
-                + str(status)
-            )
-
-        break
-
-
-# ==========================================
-# WEATHER ARCHIVE
-# ==========================================
-
-def mark_weather_event_recovered(
+def update_weather_event_status(
     notebook,
     weather_state_key,
-    event_id
+    event_id,
+    target_status
 ):
 
     def updater(state):
@@ -264,7 +89,7 @@ def mark_weather_event_recovered(
             return state
 
         if event.get("status") == "ready":
-            event["status"] = "recovered"
+            event["status"] = target_status
 
         return state
 
@@ -272,7 +97,10 @@ def mark_weather_event_recovered(
 
         result = notebook.transaction(
             weather_state_key,
-            {"version": 1, "events": {}},
+            {
+                "events": {},
+                "storm_observations": {},
+            },
             updater
         )
 
@@ -309,19 +137,48 @@ def mark_weather_event_recovered(
 
     return (
         isinstance(event, dict)
-        and event.get("status") == "recovered"
+        and event.get("status") == target_status
     )
 
+
+def mark_weather_event_recovered(
+    notebook,
+    weather_state_key,
+    event_id
+):
+
+    return update_weather_event_status(
+        notebook,
+        weather_state_key,
+        event_id,
+        "recovered"
+    )
+
+
+def mark_weather_event_expired(
+    notebook,
+    weather_state_key,
+    event_id
+):
+
+    return update_weather_event_status(
+        notebook,
+        weather_state_key,
+        event_id,
+        "expired"
+    )
+
+
+# ==========================================
+# WEATHER ARCHIVE
+# ==========================================
 
 def get_ready_events(
     notebook,
     weather_state_key,
-    collector_state_key,
-    skipped_event_ids=None
+    now_game_hour,
+    skipped_event_ids
 ):
-
-    if skipped_event_ids is None:
-        skipped_event_ids = set()
 
     state = notebook.get(
         weather_state_key,
@@ -346,9 +203,8 @@ def get_ready_events(
         if event.get("status") != "ready":
             continue
 
-        if not event_id.startswith("storm_dust_"):
-            continue
-
+        # Weather Event IDs come from the packet stream
+        # (for example: storm_1613), not a fixed storm_dust_ prefix.
         if event_id in skipped_event_ids:
             continue
 
@@ -360,24 +216,61 @@ def get_ready_events(
         x = coordinate.get("x")
         y = coordinate.get("y")
 
-        if not isinstance(x, (int, float)):
-            continue
-
-        if not isinstance(y, (int, float)):
-            continue
-
-        if is_event_completed(
-            notebook,
-            collector_state_key,
-            event_id
+        if (
+            not isinstance(x, (int, float))
+            or isinstance(x, bool)
+            or not isinstance(y, (int, float))
+            or isinstance(y, bool)
         ):
+            continue
+
+        dissipates_at = event.get(
+            "storm_dissipates_at_gh"
+        )
+
+        # Never dispatch before a station has observed this storm.
+        if (
+            not isinstance(dissipates_at, (int, float))
+            or isinstance(dissipates_at, bool)
+        ):
+            continue
+
+        if now_game_hour < dissipates_at:
+            continue
+
+        residue_deadline = (
+            dissipates_at + URANIUM_RESIDUE_LIFETIME
+        )
+
+        remaining_hours = residue_deadline - now_game_hour
+
+        if remaining_hours <= 0:
+
+            print(
+                "EVENT RESIDUE WINDOW PASSED:",
+                event_id
+            )
+
+            mark_weather_event_expired(
+                notebook,
+                weather_state_key,
+                event_id
+            )
+
             continue
 
         ready.append({
             "event_id": event_id,
             "x": x,
             "y": y,
+            "storm_dissipates_at_gh": dissipates_at,
+            "remaining_hours": remaining_hours,
         })
+
+    # Prioritize the event with the shortest estimated residue window.
+    ready.sort(
+        key=lambda event: event["remaining_hours"]
+    )
 
     return ready
 
@@ -527,7 +420,8 @@ def travel_to_coordinate(drone, x, y):
 
     if (
         drone.current_station() == ""
-        and drone.get_distance_to(x, y) <= 2
+        and drone.get_distance_to(x, y)
+        <= COORDINATE_ARRIVAL_TOLERANCE
     ):
         return True
 
@@ -547,7 +441,7 @@ def travel_to_coordinate(drone, x, y):
         x,
         y,
         THROTTLE,
-        2,
+        COORDINATE_ARRIVAL_TOLERANCE,
         POLL_INTERVAL
     ):
         print(
@@ -781,8 +675,7 @@ def process_event(
     drone_station,
     service_station,
     notebook,
-    weather_state_key,
-    collector_state_key
+    weather_state_key
 ):
 
     event_id = event["event_id"]
@@ -824,10 +717,15 @@ def process_event(
         if result == "empty":
 
             if not collected_any:
+
                 print(
-                    "EVENT LEFT PENDING:",
+                    "EVENT CURRENTLY EMPTY:",
                     event_id
                 )
+
+                # nothing_here does not distinguish a wrong coordinate,
+                # an ungenerated deposit, or an exhausted deposit.
+                # Keep the event ready for a later patrol.
                 return "empty"
 
             break
@@ -899,12 +797,6 @@ def process_event(
     ):
         return False
 
-    mark_event_completed(
-        notebook,
-        collector_state_key,
-        event_id
-    )
-
     print(
         "WEATHER EVENT RECOVERED:",
         event_id
@@ -920,11 +812,10 @@ def process_event(
 def run(
     drone,
     outpost_id,
-    weather_state_key,
-    collector_state_key
+    weather_state_key
 ):
 
-    print("=== URANIUM COLLECTOR v1.0 ===")
+    print("=== URANIUM COLLECTOR v1.1 ===")
     print("OUTPOST:", outpost_id)
 
     if not drone.is_plated():
@@ -953,10 +844,10 @@ def run(
     if notebook is None:
         raise RuntimeError("Data Archive unavailable")
 
-    initialize_collector_state(
-        notebook,
-        collector_state_key
-    )
+    clock = get_component("clock")
+
+    if clock is None:
+        raise RuntimeError("Game clock unavailable")
 
     drone_station, service_station = resolve_components(
         outpost_id
@@ -985,10 +876,12 @@ def run(
 
     while True:
 
+        now_game_hour = clock.elapsed_game_hours()
+
         events = get_ready_events(
             notebook,
             weather_state_key,
-            collector_state_key,
+            now_game_hour,
             skipped_event_ids
         )
 
@@ -1012,21 +905,11 @@ def run(
             drone_station,
             service_station,
             notebook,
-            weather_state_key,
-            collector_state_key
+            weather_state_key
         )
 
         if result == "empty":
-
-            skipped_event_ids.add(
-                event["event_id"]
-            )
-
-            print(
-                "EVENT SKIPPED UNTIL NEXT PASS:",
-                event["event_id"]
-            )
-
+            skipped_event_ids.add(event["event_id"])
             continue
 
         if result is False:
