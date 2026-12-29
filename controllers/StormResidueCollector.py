@@ -1,15 +1,15 @@
 # ==========================================
-# URANIUM COLLECTOR
+# STORM RESIDUE COLLECTOR
 #
-# RUN URANIUM COLLECTION
+# RUN STORM RESIDUE COLLECTION
 # ==========================================
 
-from collection.uranium import run
+from collection.storm_residue import run
 
 
 OUTPOST_ID = "outpost_18"
 
-WEATHER_STATE_KEY = "weather.uranium.events"
+WEATHER_STATE_KEY = "weather.storm.events"
 
 
 run(

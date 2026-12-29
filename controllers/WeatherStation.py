@@ -1,16 +1,17 @@
 # ==========================================
-# WEATHER STATION v1.0
+# WEATHER STATION v1.1
 #
-# RECORD LOCAL DUST STORM OBSERVATIONS
+# RECORD LOCAL STORM OBSERVATIONS
 # ==========================================
-STATE_KEY = "weather.uranium.events"
+
+STATE_KEY = "weather.storm.events"
 
 POLL_INTERVAL = 30
 ARCHIVE_RETRY_INTERVAL = 1
 
 MAX_STORM_OBSERVATIONS = 500
 
-print("=== WEATHER STATION v1.0 ===")
+print("=== WEATHER STATION v1.1 ===")
 print("STATION:", self.id)
 print("ARCHIVE KEY:", STATE_KEY)
 
@@ -135,11 +136,17 @@ def attach_event_observation(state, storm_id):
 
     latest_estimate = None
     observation_count = 0
+    storm_kinds = set()
 
     for record in station_records.values():
 
         if not isinstance(record, dict):
             continue
+
+        storm_kind = record.get("storm_kind")
+
+        if storm_kind in ("dust", "thunderstorm"):
+            storm_kinds.add(storm_kind)
 
         estimate = record.get("estimated_dissipation_gh")
 
@@ -161,6 +168,9 @@ def attach_event_observation(state, storm_id):
 
         event["storm_dissipates_at_gh"] = latest_estimate
         event["storm_observation_count"] = observation_count
+
+    if len(storm_kinds) == 1:
+        event["storm_kind"] = next(iter(storm_kinds))
 
 
 def initialize_archive():
@@ -209,6 +219,7 @@ def initialize_archive():
 
 def save_storm_observation(
     storm_id,
+    storm_kind,
     station_id,
     report_id,
     observed_at_gh,
@@ -218,6 +229,7 @@ def save_storm_observation(
 
     record = {
         "storm_id": storm_id,
+        "storm_kind": storm_kind,
         "station_id": station_id,
         "report_id": report_id,
         "observed_at_gh": observed_at_gh,
@@ -390,13 +402,15 @@ def observe_local_storms():
         return
 
     now_game_hour = clock.elapsed_game_hours()
-    dust_storms = []
+    tracked_storms = []
 
     for storm in storms:
 
         try:
-            if storm.kind() == "dust":
-                dust_storms.append(storm)
+            storm_kind = storm.kind()
+
+            if storm_kind in ("dust", "thunderstorm"):
+                tracked_storms.append((storm, storm_kind))
 
         except Exception as error:
             print(
@@ -412,14 +426,14 @@ def observe_local_storms():
         report_id,
         "SOURCE:",
         source,
-        "DUST STORMS:",
-        len(dust_storms)
+        "TRACKED STORMS:",
+        len(tracked_storms)
     )
 
     saved_count = 0
     processing_failed = False
 
-    for storm in dust_storms:
+    for storm, storm_kind in tracked_storms:
 
         try:
 
@@ -454,6 +468,7 @@ def observe_local_storms():
 
             outcome = save_storm_observation(
                 storm_id,
+                storm_kind,
                 self.id,
                 report_id,
                 observed_at_gh,
@@ -465,7 +480,7 @@ def observe_local_storms():
                 saved_count += 1
 
                 print(
-                    "DUST STORM OBSERVATION SAVED:",
+                    "STORM OBSERVATION SAVED:",
                     self.id,
                     storm_id,
                     "REPORT:",
@@ -489,7 +504,7 @@ def observe_local_storms():
 
     if saved_count > 0:
         print(
-            "DUST STORM OBSERVATIONS SAVED:",
+            "STORM OBSERVATIONS SAVED:",
             self.id,
             saved_count
         )

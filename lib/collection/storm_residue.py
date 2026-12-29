@@ -1,14 +1,14 @@
 # ==========================================
-# URANIUM COLLECTION v1.1
+# STORM RESIDUE COLLECTION v1.0
 #
-# COLLECT URANIUM FROM WEATHER EVENTS
-# DELIVER URANIUM TO LEAD CASK
+# COLLECT STORM RESIDUES FROM WEATHER EVENTS
 # ==========================================
 
 from storage.logistics.transfer import execute_drone_cargo_transfer_auto
 
 from transport.drone import navigation
 from transport.drone import cargo
+from transport.drone import client
 from transport.drone.status import is_stalled as drone_is_stalled
 
 
@@ -25,8 +25,21 @@ ARCHIVE_RETRY_INTERVAL = 1
 
 COORDINATE_ARRIVAL_TOLERANCE = 2.0
 
-# Residue lifetime is 48 game hours after storm dissipation.
-URANIUM_RESIDUE_LIFETIME = 48.0
+RESIDUE_CONFIG = {
+    "dust": {
+        "item_id": "raw_uranium",
+        "lifetime": 48.0,
+    },
+    "thunderstorm": {
+        "item_id": "storm_glass",
+        "lifetime": 96.0,
+    },
+}
+
+SUPPORTED_RESIDUE_ITEMS = (
+    "raw_uranium",
+    "storm_glass",
+)
 
 
 # ==========================================
@@ -177,13 +190,11 @@ def get_ready_events(
     notebook,
     weather_state_key,
     now_game_hour,
-    skipped_event_ids
+    skipped_event_ids,
+    shielded
 ):
 
-    state = notebook.get(
-        weather_state_key,
-        None
-    )
+    state = notebook.get(weather_state_key, None)
 
     if not isinstance(state, dict):
         return []
@@ -203,9 +214,16 @@ def get_ready_events(
         if event.get("status") != "ready":
             continue
 
-        # Weather Event IDs come from the packet stream
-        # (for example: storm_1613), not a fixed storm_dust_ prefix.
         if event_id in skipped_event_ids:
+            continue
+
+        storm_kind = event.get("storm_kind")
+        residue = RESIDUE_CONFIG.get(storm_kind)
+
+        if residue is None:
+            continue
+
+        if storm_kind == "dust" and not shielded:
             continue
 
         coordinate = event.get("coordinate")
@@ -224,11 +242,8 @@ def get_ready_events(
         ):
             continue
 
-        dissipates_at = event.get(
-            "storm_dissipates_at_gh"
-        )
+        dissipates_at = event.get("storm_dissipates_at_gh")
 
-        # Never dispatch before a station has observed this storm.
         if (
             not isinstance(dissipates_at, (int, float))
             or isinstance(dissipates_at, bool)
@@ -238,18 +253,13 @@ def get_ready_events(
         if now_game_hour < dissipates_at:
             continue
 
-        residue_deadline = (
-            dissipates_at + URANIUM_RESIDUE_LIFETIME
+        remaining_hours = (
+            dissipates_at + residue["lifetime"] - now_game_hour
         )
-
-        remaining_hours = residue_deadline - now_game_hour
 
         if remaining_hours <= 0:
 
-            print(
-                "EVENT RESIDUE WINDOW PASSED:",
-                event_id
-            )
+            print("EVENT RESIDUE WINDOW PASSED:", event_id)
 
             mark_weather_event_expired(
                 notebook,
@@ -261,16 +271,15 @@ def get_ready_events(
 
         ready.append({
             "event_id": event_id,
+            "storm_kind": storm_kind,
+            "item_id": residue["item_id"],
             "x": x,
             "y": y,
             "storm_dissipates_at_gh": dissipates_at,
             "remaining_hours": remaining_hours,
         })
 
-    # Prioritize the event with the shortest estimated residue window.
-    ready.sort(
-        key=lambda event: event["remaining_hours"]
-    )
+    ready.sort(key=lambda event: event["remaining_hours"])
 
     return ready
 
@@ -361,7 +370,7 @@ def resolve_components(outpost_id):
 def wait_for_refuel(drone):
 
     drone.set_status(
-        "Waiting for uranium collector refueling"
+        "Waiting for storm residue collector refueling"
     )
 
     while True:
@@ -433,7 +442,7 @@ def travel_to_coordinate(drone, x, y):
         return False
 
     drone.set_status(
-        "Flying to uranium deposit"
+        "Flying to storm residue deposit"
     )
 
     if not navigation.travel_to_coordinates(
@@ -493,6 +502,44 @@ def get_cargo_count(drone, item_id):
     )
 
 
+def unload_residue(drone, item_id):
+
+    while True:
+
+        remaining = cargo.count(
+            drone,
+            item_id
+        )
+
+        if remaining <= 0:
+            return True
+
+        moved = cargo.unload(
+            drone,
+            item_id,
+            remaining
+        )
+
+        after = cargo.count(
+            drone,
+            item_id
+        )
+
+        if after <= 0:
+            return True
+
+        if moved <= 0 or after >= remaining:
+
+            print(
+                "RESIDUE UNLOAD MADE NO PROGRESS:",
+                item_id,
+                "REMAINING:",
+                after
+            )
+
+            return False
+
+
 def deliver_cargo(drone, drone_station):
 
     items = get_cargo_items(drone)
@@ -500,105 +547,134 @@ def deliver_cargo(drone, drone_station):
     if not items:
         return True
 
-    if items != ["raw_uranium"]:
-        print(
-            "UNEXPECTED DRONE CARGO:",
-            items
-        )
-        return False
+    for item_id in items:
 
-    if not navigation.travel_to_station(
-        drone,
-        drone_station.id,
-        THROTTLE,
-        POLL_INTERVAL
-    ):
-        print(
-            "DRONE STATION TRAVEL FAILED:",
-            drone.status()
-        )
-        return False
-
-    if drone.current_station() != drone_station.id:
-        print("DRONE STATION DOCKING NOT CONFIRMED")
-        return False
-
-    drone.set_status(
-        "Delivering uranium directly to Lead Cask"
-    )
+        if item_id not in SUPPORTED_RESIDUE_ITEMS:
+            print("UNEXPECTED DRONE CARGO:", items)
+            return False
 
     while True:
 
         items = get_cargo_items(drone)
 
         if not items:
-            print("LEAD CASK DELIVERY COMPLETED")
+            print("RESIDUE DELIVERY COMPLETED")
             return True
 
-        if items != ["raw_uranium"]:
-            print(
-                "UNEXPECTED DRONE CARGO:",
-                items
+        for item_id in items:
+
+            if item_id not in SUPPORTED_RESIDUE_ITEMS:
+                print("UNEXPECTED DRONE CARGO:", items)
+                return False
+
+            if not navigation.travel_to_station(
+                drone,
+                drone_station.id,
+                THROTTLE,
+                POLL_INTERVAL
+            ):
+                print(
+                    "DRONE STATION TRAVEL FAILED:",
+                    drone.status()
+                )
+                return False
+
+            if drone.current_station() != drone_station.id:
+                print("DRONE STATION DOCKING NOT CONFIRMED")
+                return False
+
+            before = get_cargo_count(
+                drone,
+                item_id
             )
-            return False
 
-        before = get_cargo_count(
-            drone,
-            "raw_uranium"
-        )
+            if (
+                not isinstance(before, int)
+                or isinstance(before, bool)
+                or before <= 0
+            ):
+                print(
+                    "INVALID RESIDUE CARGO COUNT:",
+                    item_id,
+                    before
+                )
+                return False
 
-        if (
-            not isinstance(before, int)
-            or isinstance(before, bool)
-            or before <= 0
-        ):
-            print(
-                "INVALID URANIUM CARGO COUNT:",
-                before
+            if item_id == "storm_glass":
+
+                drone.set_status(
+                    "Waiting for Depot unload permission"
+                )
+
+                if not client.unload_with_permission(
+                    drone,
+                    drone_station.id,
+                    lambda: unload_residue(
+                        drone,
+                        item_id
+                    ),
+                    POLL_INTERVAL
+                ):
+                    print(
+                        "DEPOT DELIVERY FAILED:",
+                        item_id
+                    )
+                    return False
+
+                print(
+                    "DEPOT DELIVERY COMPLETED:",
+                    item_id,
+                    before
+                )
+
+                continue
+
+            drone.set_status(
+                "Delivering " + item_id + " through Storage Manager"
             )
-            return False
 
-        result = execute_drone_cargo_transfer_auto(
-            drone.id,
-            "raw_uranium",
-            before,
-            None
-        )
-
-        if not get_value(result, "success", False):
-            print(
-                "LEAD CASK DELIVERY FAILED:",
-                get_value(result, "status"),
-                get_value(result, "message")
+            result = execute_drone_cargo_transfer_auto(
+                drone.id,
+                item_id,
+                before,
+                None
             )
-            return False
 
-        moved = get_value(result, "moved", 0)
+            if not get_value(result, "success", False):
+                print(
+                    "RESIDUE DELIVERY FAILED:",
+                    item_id,
+                    get_value(result, "status"),
+                    get_value(result, "message")
+                )
+                return False
 
-        after = get_cargo_count(
-            drone,
-            "raw_uranium"
-        )
-
-        if (
-            moved != get_value(result, "allocated")
-            or before - after != moved
-            or after >= before
-        ):
-            print(
-                "LEAD CASK DELIVERY VERIFICATION FAILED:",
-                "before=", before,
-                "moved=", moved,
-                "after=", after
+            moved = get_value(result, "moved", 0)
+            after = get_cargo_count(
+                drone,
+                item_id
             )
-            return False
+
+            if (
+                moved != get_value(result, "allocated")
+                or before - after != moved
+                or after >= before
+            ):
+                print(
+                    "RESIDUE DELIVERY VERIFICATION FAILED:",
+                    item_id,
+                    "before=", before,
+                    "moved=", moved,
+                    "after=", after
+                )
+                return False
 
 
 # ==========================================
 # COLLECTION
 # ==========================================
 
-def collect_at_coordinate(drone):
+def collect_at_coordinate(drone, expected_item_id):
 
     collected = False
 
@@ -608,34 +684,26 @@ def collect_at_coordinate(drone):
             return "error"
 
         result = drone.collect()
-
-        status = get_value(
-            result,
-            "status"
-        )
+        status = get_value(result, "status")
 
         if status == "ok":
 
-            item_id = get_value(
-                result,
-                "item_id"
-            )
+            item_id = get_value(result, "item_id")
+            amount = get_value(result, "collected", 0)
 
-            amount = get_value(
-                result,
-                "collected",
-                0
-            )
+            print("RESIDUE COLLECTED:", item_id, amount)
 
-            print(
-                "RESIDUE COLLECTED:",
-                item_id,
-                amount
-            )
+            if item_id != expected_item_id:
+                print(
+                    "UNEXPECTED RESIDUE TYPE:",
+                    "expected=", expected_item_id,
+                    "received=", item_id
+                )
+                return "error"
 
             if (
-                item_id == "raw_uranium"
-                and isinstance(amount, (int, float))
+                isinstance(amount, (int, float))
+                and not isinstance(amount, bool)
                 and amount > 0
             ):
                 collected = True
@@ -643,25 +711,16 @@ def collect_at_coordinate(drone):
             continue
 
         if status == "nothing_here":
-
-            if collected:
-                return "complete"
-
-            return "empty"
+            return "complete" if collected else "empty"
 
         if status == "no_cargo_space":
             return "full"
 
         if status in ("moving", "busy"):
-
             sleep(POLL_INTERVAL)
             continue
 
-        print(
-            "WEATHER COLLECTION FAILED:",
-            status
-        )
-
+        print("WEATHER COLLECTION FAILED:", status)
         return "error"
 
 
@@ -679,115 +738,75 @@ def process_event(
 ):
 
     event_id = event["event_id"]
+    item_id = event["item_id"]
     x = event["x"]
     y = event["y"]
 
-    collected_any = (
-        get_cargo_count(drone, "raw_uranium") > 0
-    )
+    collected_this_event = False
 
     print(
-        "STARTING URANIUM EVENT:",
+        "STARTING RESIDUE EVENT:",
         event_id,
+        event["storm_kind"],
+        item_id,
         "COORDINATE:",
         x,
         y
     )
 
-    if not return_to_service(
-        drone,
-        service_station
-    ):
+    if not return_to_service(drone, service_station):
         return False
 
-    if not travel_to_coordinate(
-        drone,
-        x,
-        y
-    ):
+    if not travel_to_coordinate(drone, x, y):
         return False
 
     while True:
 
-        result = collect_at_coordinate(drone)
+        result = collect_at_coordinate(drone, item_id)
 
         if result == "error":
             return False
 
         if result == "empty":
 
-            if not collected_any:
-
-                print(
-                    "EVENT CURRENTLY EMPTY:",
-                    event_id
-                )
-
-                # nothing_here does not distinguish a wrong coordinate,
-                # an ungenerated deposit, or an exhausted deposit.
-                # Keep the event ready for a later patrol.
+            if not collected_this_event:
+                print("EVENT CURRENTLY EMPTY:", event_id)
                 return "empty"
 
             break
 
         if result == "complete":
-
-            collected_any = True
+            collected_this_event = True
             break
 
         if result == "full":
 
-            if get_cargo_count(
-                drone,
-                "raw_uranium"
-            ) <= 0:
-                print("CARGO FULL WITHOUT RAW URANIUM")
+            if get_cargo_count(drone, item_id) <= 0:
+                print("CARGO FULL WITHOUT EXPECTED RESIDUE:", item_id)
                 return False
 
-            collected_any = True
+            collected_this_event = True
 
-            if not return_to_service(
-                drone,
-                service_station
-            ):
+            if not return_to_service(drone, service_station):
                 return False
 
-            if not deliver_cargo(
-                drone,
-                drone_station
-            ):
+            if not deliver_cargo(drone, drone_station):
                 return False
 
-            if not return_to_service(
-                drone,
-                service_station
-            ):
+            if not return_to_service(drone, service_station):
                 return False
 
-            if not travel_to_coordinate(
-                drone,
-                x,
-                y
-            ):
+            if not travel_to_coordinate(drone, x, y):
                 return False
 
-    if not return_to_service(
-        drone,
-        service_station
-    ):
+    if not return_to_service(drone, service_station):
         return False
 
-    if not deliver_cargo(
-        drone,
-        drone_station
-    ):
+    if not deliver_cargo(drone, drone_station):
         return False
 
     if get_cargo_items(drone):
-        print(
-            "CARGO REMAINS AFTER DELIVERY:",
-            get_cargo_items(drone)
-        )
+        print("CARGO REMAINS AFTER DELIVERY:", get_cargo_items(drone))
         return False
 
     if not mark_weather_event_recovered(
@@ -797,10 +816,7 @@ def process_event(
     ):
         return False
 
-    print(
-        "WEATHER EVENT RECOVERED:",
-        event_id
-    )
+    print("WEATHER EVENT RECOVERED:", event_id)
 
     return True
 
@@ -815,22 +831,16 @@ def run(
     weather_state_key
 ):
 
-    print("=== URANIUM COLLECTOR v1.1 ===")
+    print("=== STORM RESIDUE COLLECTOR v1.0 ===")
     print("OUTPOST:", outpost_id)
-
-    if not drone.is_plated():
-
-        print("ERROR: SHIELDED ARMOR REQUIRED")
-
-        drone.set_status(
-            "Uranium collection requires shield plating",
-            "error"
-        )
-
-        return
-
-    print("SHIELDED ARMOR: OK")
     print("DRONE:", drone.id)
+
+    shielded = drone.is_plated()
+
+    if shielded:
+        print("SHIELDED ARMOR: OK")
+    else:
+        print("SHIELDED ARMOR: NOT INSTALLED; DUST EVENTS SKIPPED")
 
     print(
         "OIL:",
@@ -849,27 +859,18 @@ def run(
     if clock is None:
         raise RuntimeError("Game clock unavailable")
 
-    drone_station, service_station = resolve_components(
-        outpost_id
-    )
+    drone_station, service_station = resolve_components(outpost_id)
 
     if drone_station is None:
         print("COMPONENT RESOLUTION FAILED")
         return
 
-    # Deliver radioactive cargo left aboard after restart.
     if get_cargo_items(drone):
 
-        if not return_to_service(
-            drone,
-            service_station
-        ):
+        if not return_to_service(drone, service_station):
             return
 
-        if not deliver_cargo(
-            drone,
-            drone_station
-        ):
+        if not deliver_cargo(drone, drone_station):
             return
 
     skipped_event_ids = set()
@@ -882,7 +883,8 @@ def run(
             notebook,
             weather_state_key,
             now_game_hour,
-            skipped_event_ids
+            skipped_event_ids,
+            shielded
         )
 
         if not events:
@@ -890,10 +892,7 @@ def run(
             if skipped_event_ids:
                 skipped_event_ids.clear()
 
-            drone.set_status(
-                "Waiting for uranium weather events"
-            )
-
+            drone.set_status("Waiting for storm residue events")
             sleep(POLL_INTERVAL)
             continue
 
@@ -914,19 +913,13 @@ def run(
 
         if result is False:
 
-            print(
-                "URANIUM COLLECTION ERROR:",
-                event["event_id"]
-            )
+            print("STORM RESIDUE COLLECTION ERROR:", event["event_id"])
 
             drone.set_status(
-                "Uranium collection stopped by error",
+                "Storm residue collection stopped by error",
                 "error"
             )
 
             return
 
-        print(
-            "URANIUM EVENT CYCLE COMPLETED:",
-            event["event_id"]
-        )
+        print("STORM RESIDUE EVENT COMPLETED:", event["event_id"])

@@ -1,7 +1,7 @@
 # ==========================================
-# WEATHER EVENT MANAGER v1.1
+# WEATHER EVENT MANAGER v1.2
 #
-# ARCHIVE WEATHER EVENTS
+# ARCHIVE STORM RESIDUE EVENTS
 # INTEGRATE STORM OBSERVATIONS
 # ==========================================
 
@@ -13,7 +13,7 @@ WEATHER_STATION_IDS = (
     "weather_station_6",
 )
 
-STATE_KEY = "weather.uranium.events"
+STATE_KEY = "weather.storm.events"
 
 POLL_INTERVAL = 2
 ARCHIVE_RETRY_INTERVAL = 1
@@ -180,11 +180,17 @@ def attach_event_observations(state, event_id):
 
     latest_estimate = None
     observation_count = 0
+    storm_kinds = set()
 
     for record in station_records.values():
 
         if not isinstance(record, dict):
             continue
+
+        storm_kind = record.get("storm_kind")
+
+        if storm_kind in ("dust", "thunderstorm"):
+            storm_kinds.add(storm_kind)
 
         estimate = record.get("estimated_dissipation_gh")
 
@@ -213,6 +219,12 @@ def attach_event_observations(state, event_id):
     if changed:
         event["storm_dissipates_at_gh"] = latest_estimate
         event["storm_observation_count"] = observation_count
+
+    if len(storm_kinds) == 1:
+        storm_kind = next(iter(storm_kinds))
+        if event.get("storm_kind") != storm_kind:
+            event["storm_kind"] = storm_kind
+            changed = True
 
     return changed
 
@@ -819,7 +831,7 @@ saved_state = initialize_archive()
 
 initialize_event_cache(saved_state)
 
-print("=== WEATHER EVENT MANAGER v1.1 ===")
+print("=== WEATHER EVENT MANAGER v1.2 ===")
 print("WEATHER STATIONS:", WEATHER_STATION_IDS)
 print("ARCHIVE KEY:", STATE_KEY)
 
