@@ -1,5 +1,5 @@
 # ==========================================
-# WEATHER EVENT MANAGER v1.2
+# WEATHER EVENT MANAGER v1.3
 #
 # ARCHIVE STORM RESIDUE EVENTS
 # INTEGRATE STORM OBSERVATIONS
@@ -19,7 +19,13 @@ POLL_INTERVAL = 2
 ARCHIVE_RETRY_INTERVAL = 1
 
 MAX_PENDING_EVENTS = 50
-MAX_FINISHED_EVENTS = 100
+MAX_READY_EVENTS = 50
+MAX_COMPLETED_EVENT_IDS = 20
+
+RESIDUE_LIFETIMES = {
+    "dust": 48.0,
+    "thunderstorm": 96.0,
+}
 
 
 notebook = get_component("notebook")
@@ -53,6 +59,7 @@ def create_initial_state():
     return {
         "events": {},
         "storm_observations": {},
+        "completed_event_ids": [],
     }
 
 
@@ -65,49 +72,137 @@ def validate_state(state):
     )
 
 
-def trim_event_history(state):
+def add_completed_event_id(completed_ids, event_id):
+
+    if event_id in completed_ids:
+        completed_ids.remove(event_id)
+
+    completed_ids.append(event_id)
+
+    return completed_ids[-MAX_COMPLETED_EVENT_IDS:]
+
+
+def trim_event_history(state, now_game_hour=None):
 
     if not validate_state(state):
         return state
 
     events = state["events"]
+    observations = state["storm_observations"]
+
+    completed_ids = state.get("completed_event_ids")
+
+    if not isinstance(completed_ids, list):
+        completed_ids = []
 
     pending_ids = []
-    finished_ids = []
+    ready_ids = []
 
-    for event_id, event in events.items():
+    for event_id, event in list(events.items()):
 
         if not isinstance(event, dict):
+            events.pop(event_id, None)
+            observations.pop(event_id, None)
             continue
 
         status = event.get("status")
 
         if status == "collecting":
             pending_ids.append(event_id)
+            continue
 
-        elif status in (
-            "ready",
-            "conflict",
-            "recovered",
-            "expired",
-        ):
+        if status == "conflict":
 
-            event.pop("packets", None)
-            finished_ids.append(event_id)
+            events.pop(event_id, None)
+            observations.pop(event_id, None)
+
+            completed_ids = add_completed_event_id(
+                completed_ids,
+                event_id
+            )
+
+            continue
+
+        if status == "ready" and now_game_hour is not None:
+
+            storm_kind = event.get("storm_kind")
+            lifetime = RESIDUE_LIFETIMES.get(storm_kind)
+            dissipates_at = event.get("storm_dissipates_at_gh")
+
+            if (
+                lifetime is not None
+                and isinstance(dissipates_at, (int, float))
+                and not isinstance(dissipates_at, bool)
+                and now_game_hour >= dissipates_at + lifetime
+            ):
+
+                events.pop(event_id, None)
+                observations.pop(event_id, None)
+
+                completed_ids = add_completed_event_id(
+                    completed_ids,
+                    event_id
+                )
+
+        if status == "ready" and event_id in events:
+
+            ready_at = event.get("ready_game_hour")
+
+            if (
+                not isinstance(ready_at, (int, float))
+                or isinstance(ready_at, bool)
+            ):
+                ready_at = None
+
+            ready_ids.append((
+                ready_at,
+                len(ready_ids),
+                event_id
+            ))
 
     excess = len(pending_ids) - MAX_PENDING_EVENTS
 
     if excess > 0:
 
         for event_id in pending_ids[:excess]:
+
             events.pop(event_id, None)
+            observations.pop(event_id, None)
 
-    excess = len(finished_ids) - MAX_FINISHED_EVENTS
+            completed_ids = add_completed_event_id(
+                completed_ids,
+                event_id
+            )
 
-    if excess > 0:
+    # Sort READY events by the time they became ready.
+    # Events without a valid timestamp are treated as oldest.
+    # Original dictionary order is preserved when timestamps match.
 
-        for event_id in finished_ids[:excess]:
+    ready_ids.sort(
+        key=lambda item: (
+            item[0] is not None,
+            item[0] if item[0] is not None else 0,
+            item[1]
+        )
+    )
+
+    ready_excess = len(ready_ids) - MAX_READY_EVENTS
+
+    if ready_excess > 0:
+
+        for ready_at, original_order, event_id in ready_ids[:ready_excess]:
+
             events.pop(event_id, None)
+            observations.pop(event_id, None)
+
+            completed_ids = add_completed_event_id(
+                completed_ids,
+                event_id
+            )
+
+    state["completed_event_ids"] = (
+        completed_ids[-MAX_COMPLETED_EVENT_IDS:]
+    )
 
     return state
 
@@ -122,7 +217,16 @@ def initialize_archive():
         if not validate_state(current):
             return current
 
-        return trim_event_history(current)
+        if not isinstance(
+            current.get("completed_event_ids"),
+            list
+        ):
+            current["completed_event_ids"] = []
+
+        return trim_event_history(
+            current,
+            clock.elapsed_game_hours()
+        )
 
     while True:
 
@@ -154,6 +258,46 @@ def initialize_archive():
     return state
 
 
+def cleanup_expired_events():
+
+    def updater(state):
+
+        if not validate_state(state):
+            return state
+
+        return trim_event_history(
+            state,
+            clock.elapsed_game_hours()
+        )
+
+    while True:
+
+        result = notebook.transaction(
+            STATE_KEY,
+            create_initial_state(),
+            updater
+        )
+
+        status = get_value(result, "status")
+
+        if status == "busy":
+            sleep(ARCHIVE_RETRY_INTERVAL)
+            continue
+
+        if status != "ok":
+            print("WEATHER ARCHIVE CLEANUP FAILED:", status)
+            return None
+
+        break
+
+    state = notebook.get(STATE_KEY, None)
+
+    if validate_state(state):
+        initialize_event_cache(state)
+
+    return state
+
+
 # ==========================================
 # STORM OBSERVATION INTEGRATION
 # ==========================================
@@ -171,9 +315,7 @@ def attach_event_observations(state, event_id):
     ):
         return False
 
-    station_records = state["storm_observations"].get(
-        event_id
-    )
+    station_records = state["storm_observations"].get(event_id)
 
     if not isinstance(station_records, dict):
         return False
@@ -221,7 +363,9 @@ def attach_event_observations(state, event_id):
         event["storm_observation_count"] = observation_count
 
     if len(storm_kinds) == 1:
+
         storm_kind = next(iter(storm_kinds))
+
         if event.get("storm_kind") != storm_kind:
             event["storm_kind"] = storm_kind
             changed = True
@@ -280,6 +424,16 @@ def initialize_event_cache(state):
 def should_skip_packet(packet):
 
     event_id = packet["event_id"]
+
+    state = notebook.get(STATE_KEY, None)
+
+    if validate_state(state):
+
+        completed_ids = state.get("completed_event_ids", [])
+
+        if event_id in completed_ids:
+            return True
+
     cached = event_cache.get(event_id)
 
     if not isinstance(cached, dict):
@@ -287,12 +441,7 @@ def should_skip_packet(packet):
 
     status = cached.get("status")
 
-    if status in (
-        "ready",
-        "recovered",
-        "expired",
-        "conflict",
-    ):
+    if status == "ready":
         return True
 
     if status == "collecting":
@@ -568,6 +717,12 @@ def save_packet(packet):
         if not validate_state(state):
             return state
 
+        completed_ids = state.get("completed_event_ids", [])
+
+        if event_id in completed_ids:
+            outcome["duplicate"] = True
+            return state
+
         events = state["events"]
         event = events.get(event_id)
 
@@ -587,12 +742,7 @@ def save_packet(packet):
         if not isinstance(event, dict):
             return state
 
-        if event.get("status") in (
-            "ready",
-            "recovered",
-            "expired",
-            "conflict",
-        ):
+        if event.get("status") == "ready":
             outcome["duplicate"] = True
             return state
 
@@ -610,7 +760,10 @@ def save_packet(packet):
             outcome["conflict"] = True
             outcome["conflict_reason"] = reason
 
-            trim_event_history(state)
+            trim_event_history(
+                state,
+                clock.elapsed_game_hours()
+            )
             return state
 
         packets = event.get("packets")
@@ -625,7 +778,10 @@ def save_packet(packet):
             outcome["conflict"] = True
             outcome["conflict_reason"] = "invalid packet archive"
 
-            trim_event_history(state)
+            trim_event_history(
+                state,
+                clock.elapsed_game_hours()
+            )
             return state
 
         existing = packets.get(packet_number)
@@ -639,17 +795,17 @@ def save_packet(packet):
                 outcome["duplicate"] = True
                 return state
 
-            reason = (
-                "different data for packet "
-                + packet_number
-            )
+            reason = "different data for packet " + packet_number
 
             mark_event_conflict(event, reason)
 
             outcome["conflict"] = True
             outcome["conflict_reason"] = reason
 
-            trim_event_history(state)
+            trim_event_history(
+                state,
+                clock.elapsed_game_hours()
+            )
             return state
 
         packets[packet_number] = {
@@ -696,12 +852,10 @@ def save_packet(packet):
 
                 outcome["became_ready"] = True
 
-        if (
-            outcome["event_created"]
-            or outcome["became_ready"]
-            or outcome["conflict"]
-        ):
-            trim_event_history(state)
+        trim_event_history(
+            state,
+            clock.elapsed_game_hours()
+        )
 
         return state
 
@@ -735,6 +889,8 @@ def save_packet(packet):
 
         if isinstance(event, dict):
             cache_event(event_id, event)
+        else:
+            event_cache.pop(event_id, None)
 
     return state, outcome
 
@@ -750,10 +906,7 @@ def collect_station_transmissions(station_id):
     if station is None:
         return 0
 
-    receiver = get_value(
-        station,
-        "signal_receiver"
-    )
+    receiver = get_value(station, "signal_receiver")
 
     if receiver is None:
         return 0
@@ -780,9 +933,7 @@ def collect_station_transmissions(station_id):
         if not validate_state(updated_state):
             continue
 
-        event = updated_state["events"].get(
-            packet["event_id"]
-        )
+        event = updated_state["events"].get(packet["event_id"])
 
         if outcome["conflict"]:
 
@@ -831,7 +982,7 @@ saved_state = initialize_archive()
 
 initialize_event_cache(saved_state)
 
-print("=== WEATHER EVENT MANAGER v1.2 ===")
+print("=== WEATHER EVENT MANAGER v1.3 ===")
 print("WEATHER STATIONS:", WEATHER_STATION_IDS)
 print("ARCHIVE KEY:", STATE_KEY)
 
@@ -855,20 +1006,12 @@ pending_count = sum(
     )
 )
 
-conflict_count = sum(
-    1
-    for event in saved_events.values()
-    if (
-        isinstance(event, dict)
-        and event.get("status") == "conflict"
-    )
-)
-
 print("READY EVENTS:", ready_count)
 print("PENDING EVENTS:", pending_count)
-print("CONFLICT EVENTS:", conflict_count)
 
 while True:
+
+    cleanup_expired_events()
 
     for station_id in WEATHER_STATION_IDS:
 

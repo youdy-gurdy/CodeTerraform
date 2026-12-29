@@ -2,6 +2,7 @@
 # WEATHER STATION v1.1
 #
 # RECORD LOCAL STORM OBSERVATIONS
+# SKIP COMPLETED STORM EVENTS
 # ==========================================
 
 STATE_KEY = "weather.storm.events"
@@ -10,6 +11,7 @@ POLL_INTERVAL = 30
 ARCHIVE_RETRY_INTERVAL = 1
 
 MAX_STORM_OBSERVATIONS = 500
+MAX_COMPLETED_EVENT_IDS = 20
 
 print("=== WEATHER STATION v1.1 ===")
 print("STATION:", self.id)
@@ -46,6 +48,7 @@ def create_initial_state():
     return {
         "events": {},
         "storm_observations": {},
+        "completed_event_ids": [],
     }
 
 
@@ -65,6 +68,19 @@ def trim_observations(state):
     if not isinstance(observations, dict):
         state["storm_observations"] = {}
         return state
+
+    completed_ids = state.get("completed_event_ids")
+
+    if not isinstance(completed_ids, list):
+        completed_ids = []
+
+    # Remove observations for events already completed,
+    # expired, empty, or rejected by the event manager.
+
+    for storm_id in list(observations.keys()):
+
+        if storm_id in completed_ids:
+            observations.pop(storm_id, None)
 
     records = []
 
@@ -183,6 +199,12 @@ def initialize_archive():
         if not validate_state(current):
             return current
 
+        if not isinstance(
+            current.get("completed_event_ids"),
+            list
+        ):
+            current["completed_event_ids"] = []
+
         return trim_observations(current)
 
     while True:
@@ -248,6 +270,19 @@ def save_storm_observation(
             return current
 
         state = current
+
+        completed_ids = state.get("completed_event_ids", [])
+
+        if not isinstance(completed_ids, list):
+            completed_ids = []
+
+        # A completed event must never be recreated by a
+        # later weather station observation.
+
+        if storm_id in completed_ids:
+            outcome["duplicate"] = True
+            return state
+
         observations = state["storm_observations"]
         station_records = observations.get(storm_id)
 

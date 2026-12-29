@@ -1,9 +1,12 @@
 # ==========================================
-# STORM RESIDUE COLLECTION v1.0
+# STORM RESIDUE COLLECTION v1.1
 #
 # COLLECT STORM RESIDUES FROM WEATHER EVENTS
+# CHECK DRONE AND DESTINATION CAPACITY
 # ==========================================
 
+from storage.core.destinations import get_destination
+from storage.core.query import get_outposts_snapshot
 from storage.logistics.transfer import execute_drone_cargo_transfer_auto
 
 from transport.drone import navigation
@@ -25,14 +28,19 @@ ARCHIVE_RETRY_INTERVAL = 1
 
 COORDINATE_ARRIVAL_TOLERANCE = 2.0
 
+COLLECT_BATCH_MAX = 5
+MAX_COMPLETED_EVENT_IDS = 20
+
 RESIDUE_CONFIG = {
     "dust": {
         "item_id": "raw_uranium",
         "lifetime": 48.0,
+        "destination_types": ("lead_cask",),
     },
     "thunderstorm": {
         "item_id": "storm_glass",
         "lifetime": 96.0,
+        "destination_types": ("warehouse",),
     },
 }
 
@@ -76,14 +84,13 @@ def is_stalled(drone):
 
 
 # ==========================================
-# WEATHER ARCHIVE STATUS
+# ARCHIVE
 # ==========================================
 
-def update_weather_event_status(
+def remove_weather_event(
     notebook,
     weather_state_key,
-    event_id,
-    target_status
+    event_id
 ):
 
     def updater(state):
@@ -92,17 +99,32 @@ def update_weather_event_status(
             return state
 
         events = state.get("events")
+        observations = state.get("storm_observations")
+        completed_ids = state.get("completed_event_ids")
 
         if not isinstance(events, dict):
-            return state
+            events = {}
+            state["events"] = events
 
-        event = events.get(event_id)
+        if not isinstance(observations, dict):
+            observations = {}
+            state["storm_observations"] = observations
 
-        if not isinstance(event, dict):
-            return state
+        if not isinstance(completed_ids, list):
+            completed_ids = []
+            state["completed_event_ids"] = completed_ids
 
-        if event.get("status") == "ready":
-            event["status"] = target_status
+        events.pop(event_id, None)
+        observations.pop(event_id, None)
+
+        if event_id in completed_ids:
+            completed_ids.remove(event_id)
+
+        completed_ids.append(event_id)
+
+        state["completed_event_ids"] = (
+            completed_ids[-MAX_COMPLETED_EVENT_IDS:]
+        )
 
         return state
 
@@ -113,6 +135,7 @@ def update_weather_event_status(
             {
                 "events": {},
                 "storm_observations": {},
+                "completed_event_ids": [],
             },
             updater
         )
@@ -125,7 +148,7 @@ def update_weather_event_status(
 
         if status != "ok":
             print(
-                "WEATHER ARCHIVE UPDATE FAILED:",
+                "WEATHER ARCHIVE CLEANUP FAILED:",
                 event_id,
                 status
             )
@@ -133,24 +156,19 @@ def update_weather_event_status(
 
         break
 
-    state = notebook.get(
-        weather_state_key,
-        None
-    )
+    state = notebook.get(weather_state_key, None)
 
     if not isinstance(state, dict):
         return False
 
-    events = state.get("events")
-
-    if not isinstance(events, dict):
-        return False
-
-    event = events.get(event_id)
+    events = state.get("events", {})
+    observations = state.get("storm_observations", {})
+    completed_ids = state.get("completed_event_ids", [])
 
     return (
-        isinstance(event, dict)
-        and event.get("status") == target_status
+        event_id not in events
+        and event_id not in observations
+        and event_id in completed_ids
     )
 
 
@@ -160,11 +178,23 @@ def mark_weather_event_recovered(
     event_id
 ):
 
-    return update_weather_event_status(
+    return remove_weather_event(
         notebook,
         weather_state_key,
-        event_id,
-        "recovered"
+        event_id
+    )
+
+
+def mark_weather_event_empty(
+    notebook,
+    weather_state_key,
+    event_id
+):
+
+    return remove_weather_event(
+        notebook,
+        weather_state_key,
+        event_id
     )
 
 
@@ -174,11 +204,10 @@ def mark_weather_event_expired(
     event_id
 ):
 
-    return update_weather_event_status(
+    return remove_weather_event(
         notebook,
         weather_state_key,
-        event_id,
-        "expired"
+        event_id
     )
 
 
@@ -315,40 +344,23 @@ def resolve_components(outpost_id):
 
         return None, None
 
-    drone_station = get_component(
-        station_refs[0].id
-    )
+    drone_station = get_component(station_refs[0].id)
 
     if drone_station is None:
-        print(
-            "DRONE STATION COMPONENT NOT FOUND:",
-            station_refs[0].id
-        )
+        print("DRONE STATION COMPONENT NOT FOUND")
         return None, None
 
     if drone_station.type_id not in DRONE_STATION_TYPES:
-        print(
-            "INVALID DRONE STATION TYPE:",
-            drone_station.type_id
-        )
+        print("INVALID DRONE STATION TYPE:", drone_station.type_id)
         return None, None
 
-    service_refs = outpost.buildings(
-        "drone_service_station"
-    )
+    service_refs = outpost.buildings("drone_service_station")
 
     if len(service_refs) != 1:
-
-        print(
-            "INVALID SERVICE STATION COUNT:",
-            len(service_refs)
-        )
-
+        print("INVALID SERVICE STATION COUNT:", len(service_refs))
         return None, None
 
-    service_station = get_component(
-        service_refs[0].id
-    )
+    service_station = get_component(service_refs[0].id)
 
     if (
         service_station is None
@@ -361,6 +373,175 @@ def resolve_components(outpost_id):
     print("SERVICE STATION:", service_station.id)
 
     return drone_station, service_station
+
+
+# ==========================================
+# INVENTORY SNAPSHOT
+# ==========================================
+
+def get_inventory_snapshot(outpost_id):
+
+    try:
+        snapshot = get_outposts_snapshot([outpost_id])
+
+    except Exception as error:
+        print("INVENTORY SCAN FAILED:", error)
+        return None
+
+    if (
+        not isinstance(snapshot, dict)
+        or not snapshot.get("success", False)
+        or snapshot.get("errors")
+    ):
+        return None
+
+    return snapshot
+
+
+# ==========================================
+# DEPOT OUTPUT COUNT
+# ==========================================
+
+def get_station_material_count(station, item_id):
+
+    try:
+        stacks = station.output.stacks()
+
+    except Exception:
+        return None
+
+    total = 0
+
+    for stack in stacks:
+
+        stack_item = get_value(stack, "id")
+
+        if stack_item is None:
+            stack_item = get_value(stack, "item_id")
+
+        count = get_value(stack, "count", 0)
+
+        if stack_item != item_id:
+            continue
+
+        if (
+            not isinstance(count, int)
+            or isinstance(count, bool)
+            or count < 0
+        ):
+            return None
+
+        total += count
+
+    return total
+
+
+# ==========================================
+# DESTINATION CAPACITY
+# ==========================================
+
+def has_destination_capacity(
+    drone,
+    drone_station,
+    outpost_id,
+    item_id,
+    snapshot
+):
+
+    if snapshot is None:
+        return False
+
+    cargo_count = cargo.count(drone, item_id)
+
+    if (
+        not isinstance(cargo_count, int)
+        or isinstance(cargo_count, bool)
+        or cargo_count < 0
+    ):
+        return False
+
+    station_count = 0
+
+    if item_id == "storm_glass":
+
+        station_count = get_station_material_count(
+            drone_station,
+            item_id
+        )
+
+        if station_count is None:
+            return False
+
+    required_count = (
+        cargo_count
+        + station_count
+        + COLLECT_BATCH_MAX
+    )
+
+    residue = None
+
+    for config in RESIDUE_CONFIG.values():
+
+        if config["item_id"] == item_id:
+            residue = config
+            break
+
+    if residue is None:
+        return False
+
+    try:
+
+        result = get_destination(
+            outpost_id,
+            item_id,
+            required_count,
+            None,
+            residue["destination_types"],
+            snapshot=snapshot
+        )
+
+    except Exception:
+        return False
+
+    if not isinstance(result, dict):
+        return False
+
+    return (
+        result.get("success", False)
+        and result.get("allocated", 0) >= required_count
+        and result.get("unallocated", required_count) == 0
+    )
+
+
+def wait_for_destination_capacity(
+    drone,
+    drone_station,
+    outpost_id,
+    item_id
+):
+
+    drone.set_status(
+        "Waiting for " + item_id + " destination capacity"
+    )
+
+    while True:
+
+        if is_stalled(drone):
+            return False
+
+        snapshot = get_inventory_snapshot(outpost_id)
+
+        if has_destination_capacity(
+            drone,
+            drone_station,
+            outpost_id,
+            item_id,
+            snapshot
+        ):
+            print("DESTINATION CAPACITY AVAILABLE:", item_id)
+            return True
+
+        sleep(POLL_INTERVAL)
 
 
 # ==========================================
@@ -381,12 +562,6 @@ def wait_for_refuel(drone):
         oil_percent = drone.oil_tank.percent()
 
         if oil_percent >= REFUEL_TARGET:
-
-            print(
-                "REFUEL COMPLETE:",
-                oil_percent
-            )
-
             return True
 
         sleep(POLL_INTERVAL)
@@ -397,9 +572,7 @@ def return_to_service(drone, service_station):
     if drone.current_station() == service_station.id:
         return wait_for_refuel(drone)
 
-    drone.set_status(
-        "Returning to Drone Service Station"
-    )
+    drone.set_status("Returning to Drone Service Station")
 
     if not navigation.travel_to_station(
         drone,
@@ -407,16 +580,8 @@ def return_to_service(drone, service_station):
         THROTTLE,
         POLL_INTERVAL
     ):
-        print(
-            "SERVICE RETURN FAILED:",
-            drone.status()
-        )
+        print("SERVICE RETURN FAILED:", drone.status())
         return False
-
-    print(
-        "SERVICE STATION ARRIVED:",
-        service_station.id
-    )
 
     return wait_for_refuel(drone)
 
@@ -434,16 +599,11 @@ def travel_to_coordinate(drone, x, y):
     ):
         return True
 
-    if not navigation.undock(
-        drone,
-        POLL_INTERVAL
-    ):
+    if not navigation.undock(drone, POLL_INTERVAL):
         print("UNDOCK FAILED")
         return False
 
-    drone.set_status(
-        "Flying to storm residue deposit"
-    )
+    drone.set_status("Flying to storm residue deposit")
 
     if not navigation.travel_to_coordinates(
         drone,
@@ -460,12 +620,6 @@ def travel_to_coordinate(drone, x, y):
             drone.status()
         )
         return False
-
-    print(
-        "WEATHER COORDINATE REACHED:",
-        x,
-        y
-    )
 
     return True
 
@@ -496,20 +650,14 @@ def get_cargo_items(drone):
 
 def get_cargo_count(drone, item_id):
 
-    return cargo.count(
-        drone,
-        item_id
-    )
+    return cargo.count(drone, item_id)
 
 
 def unload_residue(drone, item_id):
 
     while True:
 
-        remaining = cargo.count(
-            drone,
-            item_id
-        )
+        remaining = cargo.count(drone, item_id)
 
         if remaining <= 0:
             return True
@@ -520,23 +668,13 @@ def unload_residue(drone, item_id):
             remaining
         )
 
-        after = cargo.count(
-            drone,
-            item_id
-        )
+        after = cargo.count(drone, item_id)
 
         if after <= 0:
             return True
 
         if moved <= 0 or after >= remaining:
-
-            print(
-                "RESIDUE UNLOAD MADE NO PROGRESS:",
-                item_id,
-                "REMAINING:",
-                after
-            )
-
+            print("RESIDUE UNLOAD MADE NO PROGRESS:", item_id)
             return False
 
 
@@ -563,74 +701,47 @@ def deliver_cargo(drone, drone_station):
 
         for item_id in items:
 
-            if item_id not in SUPPORTED_RESIDUE_ITEMS:
-                print("UNEXPECTED DRONE CARGO:", items)
-                return False
-
             if not navigation.travel_to_station(
                 drone,
                 drone_station.id,
                 THROTTLE,
                 POLL_INTERVAL
             ):
-                print(
-                    "DRONE STATION TRAVEL FAILED:",
-                    drone.status()
-                )
+                print("DRONE STATION TRAVEL FAILED:", drone.status())
                 return False
 
             if drone.current_station() != drone_station.id:
                 print("DRONE STATION DOCKING NOT CONFIRMED")
                 return False
 
-            before = get_cargo_count(
-                drone,
-                item_id
-            )
+            before = get_cargo_count(drone, item_id)
 
             if (
                 not isinstance(before, int)
                 or isinstance(before, bool)
                 or before <= 0
             ):
-                print(
-                    "INVALID RESIDUE CARGO COUNT:",
-                    item_id,
-                    before
-                )
+                print("INVALID RESIDUE CARGO COUNT:", item_id, before)
                 return False
 
             if item_id == "storm_glass":
 
-                drone.set_status(
-                    "Waiting for Depot unload permission"
-                )
+                drone.set_status("Waiting for Depot unload permission")
 
                 if not client.unload_with_permission(
                     drone,
                     drone_station.id,
-                    lambda: unload_residue(
-                        drone,
-                        item_id
-                    ),
+                    lambda: unload_residue(drone, item_id),
                     POLL_INTERVAL
                 ):
-                    print(
-                        "DEPOT DELIVERY FAILED:",
-                        item_id
-                    )
+                    print("DEPOT DELIVERY FAILED:", item_id)
                     return False
 
-                print(
-                    "DEPOT DELIVERY COMPLETED:",
-                    item_id,
-                    before
-                )
-
+                print("DEPOT DELIVERY COMPLETED:", item_id, before)
                 continue
 
             drone.set_status(
-                "Delivering " + item_id + " through Storage Manager"
+                "Delivering raw_uranium through Storage Manager"
             )
 
             result = execute_drone_cargo_transfer_auto(
@@ -650,10 +761,7 @@ def deliver_cargo(drone, drone_station):
                 return False
 
             moved = get_value(result, "moved", 0)
-            after = get_cargo_count(
-                drone,
-                item_id
-            )
+            after = get_cargo_count(drone, item_id)
 
             if (
                 moved != get_value(result, "allocated")
@@ -674,7 +782,12 @@ def deliver_cargo(drone, drone_station):
 # COLLECTION
 # ==========================================
 
-def collect_at_coordinate(drone, expected_item_id):
+def collect_at_coordinate(
+    drone,
+    drone_station,
+    outpost_id,
+    expected_item_id
+):
 
     collected = False
 
@@ -682,6 +795,17 @@ def collect_at_coordinate(drone, expected_item_id):
 
         if is_stalled(drone):
             return "error"
+
+        snapshot = get_inventory_snapshot(outpost_id)
+
+        if not has_destination_capacity(
+            drone,
+            drone_station,
+            outpost_id,
+            expected_item_id,
+            snapshot
+        ):
+            return "capacity"
 
         result = drone.collect()
         status = get_value(result, "status")
@@ -733,6 +857,7 @@ def process_event(
     event,
     drone_station,
     service_station,
+    outpost_id,
     notebook,
     weather_state_key
 ):
@@ -757,12 +882,25 @@ def process_event(
     if not return_to_service(drone, service_station):
         return False
 
+    if not wait_for_destination_capacity(
+        drone,
+        drone_station,
+        outpost_id,
+        item_id
+    ):
+        return False
+
     if not travel_to_coordinate(drone, x, y):
         return False
 
     while True:
 
-        result = collect_at_coordinate(drone, item_id)
+        result = collect_at_coordinate(
+            drone,
+            drone_station,
+            outpost_id,
+            item_id
+        )
 
         if result == "error":
             return False
@@ -771,6 +909,10 @@ def process_event(
 
             if not collected_this_event:
                 print("EVENT CURRENTLY EMPTY:", event_id)
+
+                if not return_to_service(drone, service_station):
+                    return False
+
                 return "empty"
 
             break
@@ -779,13 +921,10 @@ def process_event(
             collected_this_event = True
             break
 
-        if result == "full":
+        if result in ("full", "capacity"):
 
-            if get_cargo_count(drone, item_id) <= 0:
-                print("CARGO FULL WITHOUT EXPECTED RESIDUE:", item_id)
-                return False
-
-            collected_this_event = True
+            if get_cargo_count(drone, item_id) > 0:
+                collected_this_event = True
 
             if not return_to_service(drone, service_station):
                 return False
@@ -793,7 +932,19 @@ def process_event(
             if not deliver_cargo(drone, drone_station):
                 return False
 
+            # Delivery leaves the drone at the Drone Station.
+            # Return to the Service Station and refuel before
+            # checking capacity and starting the next trip.
+
             if not return_to_service(drone, service_station):
+                return False
+
+            if not wait_for_destination_capacity(
+                drone,
+                drone_station,
+                outpost_id,
+                item_id
+            ):
                 return False
 
             if not travel_to_coordinate(drone, x, y):
@@ -807,6 +958,12 @@ def process_event(
 
     if get_cargo_items(drone):
         print("CARGO REMAINS AFTER DELIVERY:", get_cargo_items(drone))
+        return False
+
+    # Final delivery also leaves the drone at the Drone Station.
+    # Return to the Service Station before marking the event complete.
+
+    if not return_to_service(drone, service_station):
         return False
 
     if not mark_weather_event_recovered(
@@ -831,7 +988,7 @@ def run(
     weather_state_key
 ):
 
-    print("=== STORM RESIDUE COLLECTOR v1.0 ===")
+    print("=== STORM RESIDUE COLLECTOR v1.1 ===")
     print("OUTPOST:", outpost_id)
     print("DRONE:", drone.id)
 
@@ -903,11 +1060,21 @@ def run(
             event,
             drone_station,
             service_station,
+            outpost_id,
             notebook,
             weather_state_key
         )
 
         if result == "empty":
+
+            if not mark_weather_event_empty(
+                notebook,
+                weather_state_key,
+                event["event_id"]
+            ):
+                print("EMPTY EVENT ARCHIVE CLEANUP FAILED")
+                return
+
             skipped_event_ids.add(event["event_id"])
             continue
 
