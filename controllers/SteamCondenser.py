@@ -5,7 +5,9 @@
 MONITOR_ID = "gas_tank_13"
 OUTPUT_ID = "bulk_liquid_reservoir_15"
 
-THRESHOLD = 0.50
+ON_THRESHOLD = 0.50
+OFF_THRESHOLD = 0.80
+
 ON_THROTTLE = 1.0
 OFF_THROTTLE = 0.0
 
@@ -33,18 +35,26 @@ else:
         print("ERROR: Connection failed")
 
     else:
+        condenser_on = False
         last_target = None
 
         while True:
-            fill = monitor.fill_pct()
+            fill = output.fill_pct()
             fluid = monitor.fluid()
 
-            # Only operate when the tank contains steam
-            # and its fill level is at least 50%.
-            if fluid == "steam" and fill >= THRESHOLD:
-                target = ON_THROTTLE
+            # Hysteresis based on the output water tank.
+            if condenser_on:
+                if fill >= OFF_THRESHOLD:
+                    condenser_on = False
             else:
-                target = OFF_THROTTLE
+                if fluid == "steam" and fill <= ON_THRESHOLD:
+                    condenser_on = True
+
+            target = (
+                ON_THROTTLE
+                if condenser_on
+                else OFF_THROTTLE
+            )
 
             # Change throttle only when the target changes
             if target != last_target:
@@ -56,7 +66,7 @@ else:
                     print(
                         "Condenser:",
                         "ON" if target > 0 else "OFF",
-                        "| Steam tank:",
+                        "| Water tank:",
                         round(fill * 100, 1),
                         "%",
                         "| Fluid:",
