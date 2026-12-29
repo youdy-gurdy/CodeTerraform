@@ -28,9 +28,8 @@
 #   and predicted temperature change.
 # - Apply stronger HEAT reduction when temperature
 #   is predicted to exceed the target.
-# - Preserve the calibrated thermal model across
-#   12-hour transitions and refresh it using
-#   validated post-transition measurements.
+# - Recalibrate the thermal model and target HEAT
+#   at each 12-hour time reset.
 # - Protect the reactor against overheating,
 #   coolant loss, and fuel depletion.
 # ==========================================
@@ -90,11 +89,6 @@ OVERTEMP_CORRECTION_MULTIPLIER = 1.5
 # Ignore only extremely small HEAT changes.
 HEAT_CHANGE_DEADBAND = 0.00002
 
-# 12-hour transition control.
-TRANSITION_LOOKAHEAD_SECONDS = 5.0
-TRANSITION_BRAKE_MARGIN = 5.0
-TRANSITION_BRAKE_GAIN = 0.01
-
 # High-temperature brake release requires a stable temperature rate.
 HIGH_TEMPERATURE_RELEASE_RATE = 0.5
 HIGH_TEMPERATURE_RELEASE_SAMPLES = 3
@@ -143,13 +137,6 @@ target_heat = None
 rapid_warmup_complete = False
 high_temperature_braking = False
 high_temperature_release_samples = 0
-
-# True during 12-hour target HEAT recalibration.
-transition_recalibration_active = False
-transition_model_refresh_pending = False
-
-# HEAT at the beginning of a 12-hour transition.
-transition_start_heat = None
 
 last_halfday_index = None
 last_processed_rate_timestamp = None
@@ -207,13 +194,6 @@ def reset_rate_measurement(temperature):
     last_processed_rate_timestamp = None
 
 
-def rebase_rate_measurement(temperature):
-    # A half-day boundary starts a completely new measurement window.
-    # The previous thermal model is retained separately until a
-    # validated post-transition regression is available.
-    reset_rate_measurement(temperature)
-
-
 def reset_target_calibration():
     global target_heat_samples
     global last_target_sample_timestamp
@@ -222,45 +202,17 @@ def reset_target_calibration():
     last_target_sample_timestamp = None
 
 
-def reset_calibration(reason, preserve_operating_state=False):
+def reset_calibration(reason):
     global temperature_coefficient
     global target_heat
     global rapid_warmup_complete
-    global transition_recalibration_active
-    global transition_start_heat
-    global transition_model_refresh_pending
 
-    if preserve_operating_state:
-        # Preserve the existing thermal model and target HEAT.
-        # Preserve the current operating HEAT.
-        # Only reset the target HEAT sample window.
+    temperature_coefficient = None
+    target_heat = None
+    rapid_warmup_complete = False
 
-        reset_target_calibration()
-
-        rebase_rate_measurement(self.temperature())
-
-        rapid_warmup_complete = True
-
-        transition_recalibration_active = True
-        transition_start_heat = self.heat()
-        transition_model_refresh_pending = (
-            temperature_coefficient is not None
-        )
-
-    else:
-        # Full reset for startup / overheat recovery.
-
-        temperature_coefficient = None
-        target_heat = None
-
-        rapid_warmup_complete = False
-
-        transition_recalibration_active = False
-        transition_start_heat = None
-        transition_model_refresh_pending = False
-
-        reset_target_calibration()
-        reset_rate_measurement(self.temperature())
+    reset_target_calibration()
+    reset_rate_measurement(self.temperature())
 
     print("REACTOR CALIBRATION RESET:", reason)
 
@@ -547,9 +499,6 @@ def update_target_heat_calibration():
     global target_heat
     global target_heat_samples
     global last_target_sample_timestamp
-    global transition_recalibration_active
-    global transition_start_heat
-
     if len(rate_history) == 0:
         return False
 
@@ -569,8 +518,6 @@ def update_target_heat_calibration():
         rate_per_second * clock.real_seconds_per_hour()
     )
 
-    # Reject samples outside the stable temperature range.
-
     if (
         temperature < STABLE_MIN_TEMPERATURE
         or temperature > STABLE_MAX_TEMPERATURE
@@ -578,13 +525,9 @@ def update_target_heat_calibration():
         target_heat_samples = []
         return False
 
-    # Reject samples while temperature is still moving.
-
     if abs(rate_per_game_hour) > STABLE_MAX_RATE_PER_GAME_HOUR:
         target_heat_samples = []
         return False
-
-    # Do not collect samples while high-temperature braking.
 
     if high_temperature_braking:
         target_heat_samples = []
@@ -614,9 +557,6 @@ def update_target_heat_calibration():
 
     heat_range = max(heats) - min(heats)
 
-    # A large HEAT spread means the operating point
-    # has not settled sufficiently.
-
     if heat_range > STABLE_MAX_HEAT_RANGE:
         return False
 
@@ -640,19 +580,12 @@ def update_target_heat_calibration():
 
     target_heat = candidate_target
 
-    was_transition = transition_recalibration_active
-
-    transition_recalibration_active = False
-    transition_start_heat = None
-
     reset_target_calibration()
 
     print("==========================================")
 
     if previous_target is None:
         print("REACTOR INITIAL TARGET HEAT CALIBRATED")
-    elif was_transition:
-        print("REACTOR 12-HOUR TARGET HEAT RECALIBRATED")
     else:
         print("REACTOR TARGET HEAT RECALIBRATED")
 
@@ -838,8 +771,6 @@ def estimate_thermal_model():
 def update_coefficient():
     global temperature_coefficient
     global last_processed_rate_timestamp
-    global transition_model_refresh_pending
-
     # Target HEAT calibration is independent
     # of the optional thermal regression.
 
@@ -855,14 +786,7 @@ def update_coefficient():
 
     last_processed_rate_timestamp = latest_timestamp
 
-    # Keep the existing model during a 12-hour transition.
-    # A replacement is considered only from the freshly reset
-    # post-transition history and is installed only after validation.
-
-    if (
-        temperature_coefficient is not None
-        and not transition_model_refresh_pending
-    ):
+    if temperature_coefficient is not None:
         return
 
     model = estimate_thermal_model()
@@ -879,18 +803,10 @@ def update_coefficient():
         temperature_range
     ) = model
 
-    replacing_model = temperature_coefficient is not None
-
     temperature_coefficient = heating_coefficient
 
-    transition_model_refresh_pending = False
-
     print("==========================================")
-
-    if replacing_model:
-        print("REACTOR THERMAL MODEL REFRESHED")
-    else:
-        print("REACTOR THERMAL MODEL CALIBRATED")
+    print("REACTOR THERMAL MODEL CALIBRATED")
 
     print(
         "HEATING COEFFICIENT:",
@@ -935,65 +851,6 @@ def update_coefficient():
 
 
 # ==========================================
-# 12-HOUR TRANSITION
-# ==========================================
-
-def check_halfday_transition():
-    global last_halfday_index
-
-    current_index = get_halfday_index()
-
-    if last_halfday_index is None:
-        last_halfday_index = current_index
-        return False
-
-    if current_index == last_halfday_index:
-        return False
-
-    previous_index = last_halfday_index
-    last_halfday_index = current_index
-
-    # Preserve:
-    # - Existing thermal model
-    # - Existing target HEAT
-    # - Current operating HEAT
-    # - Rapid warm-up state
-    #
-    # Start a clean rate history for the new internal-state period.
-
-    previous_rate = get_temperature_rate_per_game_hour()
-
-    reset_calibration(
-        "12-hour internal state transition",
-        preserve_operating_state=True
-    )
-
-    print(
-        "REACTOR INTERNAL STATE PERIOD CHANGED:",
-        previous_index,
-        "->",
-        current_index
-    )
-
-    print(
-        "REACTOR TRANSITION CONTROL:",
-        "START HEAT:",
-        round(transition_start_heat, 5),
-        "| PREVIOUS TARGET HEAT:",
-        (
-            round(target_heat, 5)
-            if target_heat is not None
-            else "NOT CALIBRATED"
-        ),
-        "| CURRENT RATE:",
-        round(previous_rate, 3),
-        "C/GAME HOUR"
-    )
-
-    return True
-
-
-# ==========================================
 # BOOTSTRAP CONTROL
 # ==========================================
 
@@ -1014,7 +871,6 @@ def calculate_bootstrap_heat():
         * BOOTSTRAP_LOOKAHEAD_SECONDS
     )
 
-    # Strengthen only the correction that reduces HEAT.
     if predicted_error < 0:
         predicted_error *= OVERTEMP_CORRECTION_MULTIPLIER
 
@@ -1029,50 +885,90 @@ def calculate_bootstrap_heat():
     )
 
 
-# ==========================================
-# TRANSITION CONTROL
-# ==========================================
+def initialize_reactor(reason):
+    global fuel_check_elapsed
+    global control_elapsed
+    global high_temperature_braking
+    global high_temperature_release_samples
 
-def calculate_transition_heat(adjusted_heat):
-    current_heat = self.heat()
+    water_ready = ensure_water_connection()
+    supply_fuel()
+    fuel_ready = get_input_count() > 0
+    status = self.status()
     temperature = self.temperature()
 
-    predicted_temperature = (
-        temperature
-        + smoothed_temperature_rate
-        * TRANSITION_LOOKAHEAD_SECONDS
-    )
+    fuel_check_elapsed = 0.0
+    control_elapsed = 0.0
 
-    predictive_brake_temperature = (
-        HIGH_TEMPERATURE_BRAKE
-        - TRANSITION_BRAKE_MARGIN
-    )
+    if (
+        high_temperature_braking
+        or temperature >= HIGH_TEMPERATURE_BRAKE
+    ):
+        high_temperature_braking = True
+        high_temperature_release_samples = 0
 
-    if predicted_temperature > predictive_brake_temperature:
-        excess = (
-            predicted_temperature
-            - predictive_brake_temperature
+        set_heat(0.0, "high temperature braking")
+
+        print(
+            "REACTOR INITIALIZATION BLOCKED:",
+            "HIGH TEMPERATURE:",
+            round(temperature, 2)
         )
 
-        reduction = excess * TRANSITION_BRAKE_GAIN
+        return False
 
-        adjusted_heat = min(
-            adjusted_heat,
-            current_heat - reduction
+    if (
+        water_ready
+        and fuel_ready
+        and status != "overheated"
+        and not overheat_recovery_pending
+    ):
+        reset_calibration(reason)
+
+        startup_heat = (
+            MAX_HEAT
+            if temperature < RAPID_WARMUP_TARGET
+            else calculate_bootstrap_heat()
         )
 
-    # Do not clamp the total HEAT deviation around the old operating
-    # point. The old fixed +/-0.02 window prevented the controller
-    # from responding to a changed thermal balance after the boundary.
-    #
-    # The existing predictive reduction remains active during the
-    # transition. Normal fine/bootstrap control is otherwise unchanged.
+        set_heat(startup_heat, reason)
 
-    return clamp(
-        adjusted_heat,
-        0.0,
-        MAX_HEAT
+        print(
+            "REACTOR TARGET HEAT CALIBRATION STARTED:",
+            "TEMP:", round(temperature, 2),
+            "| STARTUP HEAT:", round(startup_heat, 5)
+        )
+
+        return True
+
+    print(
+        "REACTOR INITIALIZATION BLOCKED:",
+        "WATER READY:", water_ready,
+        "| FUEL READY:", fuel_ready,
+        "| STATUS:", status
     )
+
+    set_heat(0.0, "initialization requirements unavailable")
+    return False
+
+
+def check_halfday_transition():
+    global last_halfday_index
+
+    current_index = get_halfday_index()
+
+    if last_halfday_index is None:
+        last_halfday_index = current_index
+        return False
+
+    if current_index == last_halfday_index:
+        return False
+
+    last_halfday_index = current_index
+
+    initialize_reactor("12-hour time reset")
+
+    return True
 
 
 # ==========================================
@@ -1115,9 +1011,6 @@ def calculate_fine_control_heat():
         / temperature_coefficient
     )
 
-    # Combine temperature and rate corrections first.
-    # Apply the asymmetric multiplier only when the net correction
-    # requests a reduction in HEAT.
     net_correction = (
         temperature_correction
         - rate_correction
@@ -1161,10 +1054,12 @@ def control_heating():
 
         if temperature > HIGH_TEMPERATURE_RECOVERY:
             high_temperature_release_samples = 0
+
             set_heat(
                 0.0,
                 "high temperature braking"
             )
+
             return
 
         if (
@@ -1172,10 +1067,12 @@ def control_heating():
             > HIGH_TEMPERATURE_RELEASE_RATE
         ):
             high_temperature_release_samples = 0
+
             set_heat(
                 0.0,
                 "high temperature brake waiting for thermal stability"
             )
+
             return
 
         high_temperature_release_samples += 1
@@ -1188,6 +1085,7 @@ def control_heating():
                 0.0,
                 "high temperature brake confirming stability"
             )
+
             return
 
         high_temperature_braking = False
@@ -1207,6 +1105,7 @@ def control_heating():
                 MAX_HEAT,
                 "rapid warm-up"
             )
+
             return
 
         rapid_warmup_complete = True
@@ -1218,11 +1117,6 @@ def control_heating():
         )
 
     adjusted_heat = calculate_fine_control_heat()
-
-    if transition_recalibration_active:
-        adjusted_heat = calculate_transition_heat(
-            adjusted_heat
-        )
 
     if temperature_coefficient is None:
         set_heat(
@@ -1256,9 +1150,11 @@ def handle_overheat():
             round(temperature, 2),
             "C"
         )
+
         cooldown_message_reported = True
 
     overheat_recovery_pending = True
+
     return False
 
 
@@ -1266,8 +1162,12 @@ def restart_after_overheat(water_ready, fuel_ready):
     global overheat_recovery_pending
     global cooldown_message_reported
     global rapid_warmup_complete
+    global high_temperature_braking
+    global high_temperature_release_samples
 
-    if self.temperature() > RECOVERY_TEMPERATURE:
+    temperature = self.temperature()
+
+    if temperature > RECOVERY_TEMPERATURE:
         return False
 
     if self.status() == "overheated":
@@ -1275,6 +1175,39 @@ def restart_after_overheat(water_ready, fuel_ready):
 
     if not water_ready or not fuel_ready:
         return False
+
+    # Keep the high-temperature latch active until the same
+    # three-sample thermal-stability condition used by normal control
+    # has been satisfied. The main loop calls this at CONTROL_INTERVAL.
+    if high_temperature_braking:
+        rate_per_game_hour = get_temperature_rate_per_game_hour()
+
+        if temperature > HIGH_TEMPERATURE_RECOVERY:
+            high_temperature_release_samples = 0
+            set_heat(0.0, "overheat recovery: high-temperature brake active")
+            return False
+
+        if abs(rate_per_game_hour) > HIGH_TEMPERATURE_RELEASE_RATE:
+            high_temperature_release_samples = 0
+            set_heat(0.0, "overheat recovery: waiting for thermal stability")
+            return False
+
+        high_temperature_release_samples += 1
+
+        if high_temperature_release_samples < HIGH_TEMPERATURE_RELEASE_SAMPLES:
+            set_heat(0.0, "overheat recovery: confirming thermal stability")
+            return False
+
+        high_temperature_braking = False
+        high_temperature_release_samples = 0
+
+        print(
+            "REACTOR HIGH TEMPERATURE BRAKE RELEASED:",
+            round(temperature, 2),
+            "C | RATE:",
+            round(rate_per_game_hour, 3),
+            "C/GAME HOUR"
+        )
 
     reset_calibration("overheat recovery")
 
@@ -1310,6 +1243,8 @@ def run():
     global control_elapsed
     global overheat_recovery_pending
     global last_reported_status
+    global high_temperature_braking
+    global high_temperature_release_samples
 
     print("==========================================")
     print("REACTOR CONTROLLER START:", self.id)
@@ -1388,58 +1323,7 @@ def run():
         "| HALF-DAY INDEX:", last_halfday_index
     )
 
-    water_ready = ensure_water_connection()
-
-    if water_ready:
-        print("REACTOR WATER CONNECTION READY")
-
-    supply_fuel()
-
-    fuel_ready = get_input_count() > 0
-
-    if fuel_ready:
-        print(
-            "REACTOR FUEL SUPPLY READY:",
-            get_input_count(),
-            "/",
-            get_input_capacity()
-        )
-
-    status = self.status()
-    temperature = self.temperature()
-
-    if water_ready and fuel_ready and status != "overheated":
-        reset_rate_measurement(temperature)
-        reset_target_calibration()
-
-        if temperature < RAPID_WARMUP_TARGET:
-            startup_heat = MAX_HEAT
-        else:
-            startup_heat = calculate_bootstrap_heat()
-
-        set_heat(
-            startup_heat,
-            "startup stable target HEAT calibration"
-        )
-
-        print(
-            "REACTOR TARGET HEAT CALIBRATION STARTED:",
-            "TEMP:", round(temperature, 2),
-            "| STARTUP HEAT:", round(startup_heat, 5)
-        )
-
-    else:
-        print(
-            "REACTOR STARTUP BLOCKED:",
-            "WATER READY:", water_ready,
-            "| FUEL READY:", fuel_ready,
-            "| STATUS:", status
-        )
-
-        set_heat(
-            0.0,
-            "startup requirements unavailable"
-        )
+    initialize_reactor("startup stable target HEAT calibration")
 
     last_loop_time = clock.elapsed_seconds()
 
@@ -1485,6 +1369,10 @@ def run():
                 temperature >= EMERGENCY_TEMPERATURE
                 or reactor_status == "overheated"
             ):
+                if not high_temperature_braking:
+                    high_temperature_braking = True
+                    high_temperature_release_samples = 0
+
                 overheat_recovery_pending = True
 
                 set_heat(
@@ -1502,10 +1390,14 @@ def run():
 
                 handle_overheat()
 
-                restart_after_overheat(
-                    water_ready,
-                    fuel_ready
-                )
+                control_elapsed += elapsed
+
+                if control_elapsed >= CONTROL_INTERVAL:
+                    restart_after_overheat(
+                        water_ready,
+                        fuel_ready
+                    )
+                    control_elapsed = 0.0
 
             elif (
                 reactor_status == "no_coolant"
@@ -1544,15 +1436,7 @@ def run():
                     control_heating()
                     control_elapsed = 0.0
 
-                if (
-                    transition_recalibration_active
-                    or transition_model_refresh_pending
-                ):
-                    set_status(
-                        "Reactor 12-hour thermal recalibration"
-                    )
-
-                elif target_heat is None:
+                if target_heat is None:
                     set_status(
                         "Reactor stable target HEAT calibration"
                     )
