@@ -306,7 +306,7 @@ def run(exchange, poll_interval):
         if status == "input_empty":
 
             exchange.set_status(
-                "Waiting for Bio Lab or Luminizer output"
+                "Waiting for Bio Lab output"
             )
 
         elif status == "no_order":
