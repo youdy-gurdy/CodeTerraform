@@ -150,43 +150,26 @@ def attach_event_observation(state, storm_id):
     if not isinstance(station_records, dict):
         return
 
-    latest_estimate = None
     observation_count = 0
-    storm_kinds = set()
 
     for record in station_records.values():
 
         if not isinstance(record, dict):
             continue
 
-        storm_kind = record.get("storm_kind")
-
-        if storm_kind in ("dust", "thunderstorm"):
-            storm_kinds.add(storm_kind)
-
         estimate = record.get("estimated_dissipation_gh")
 
         if (
-            not isinstance(estimate, (int, float))
-            or isinstance(estimate, bool)
+            isinstance(estimate, (int, float))
+            and not isinstance(estimate, bool)
         ):
-            continue
+            observation_count += 1
 
-        observation_count += 1
+    # SignalTransmission metadata is authoritative.
+    # Observations must never overwrite storm_kind or
+    # storm_dissipates_at_gh.
 
-        if (
-            latest_estimate is None
-            or estimate > latest_estimate
-        ):
-            latest_estimate = estimate
-
-    if latest_estimate is not None:
-
-        event["storm_dissipates_at_gh"] = latest_estimate
-        event["storm_observation_count"] = observation_count
-
-    if len(storm_kinds) == 1:
-        event["storm_kind"] = next(iter(storm_kinds))
+    event["storm_observation_count"] = observation_count
 
 
 def initialize_archive():

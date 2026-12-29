@@ -29,6 +29,10 @@ ARCHIVE_RETRY_INTERVAL = 1
 COORDINATE_ARRIVAL_TOLERANCE = 2.0
 
 COLLECT_BATCH_MAX = 5
+STORM_GLASS_DEPOSIT_MAX = 4
+
+EMPTY_EVENT_RETRY_HOURS = 1.0
+
 MAX_COMPLETED_EVENT_IDS = 20
 
 RESIDUE_CONFIG = {
@@ -36,11 +40,13 @@ RESIDUE_CONFIG = {
         "item_id": "raw_uranium",
         "lifetime": 48.0,
         "destination_types": ("lead_cask",),
+        "batch_max": COLLECT_BATCH_MAX,
     },
     "thunderstorm": {
         "item_id": "storm_glass",
         "lifetime": 96.0,
         "destination_types": ("warehouse",),
+        "batch_max": STORM_GLASS_DEPOSIT_MAX,
     },
 }
 
@@ -60,6 +66,14 @@ def get_value(obj, key, default=None):
         return obj.get(key, default)
 
     return getattr(obj, key, default)
+
+
+def is_number(value):
+
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+    )
 
 
 # ==========================================
@@ -211,6 +225,61 @@ def mark_weather_event_expired(
     )
 
 
+def defer_weather_event(
+    notebook,
+    weather_state_key,
+    event_id,
+    retry_at_game_hour
+):
+
+    def updater(state):
+
+        if not isinstance(state, dict):
+            return state
+
+        events = state.get("events")
+
+        if not isinstance(events, dict):
+            return state
+
+        event = events.get(event_id)
+
+        if not isinstance(event, dict):
+            return state
+
+        event["retry_after_game_hour"] = retry_at_game_hour
+
+        return state
+
+    while True:
+
+        result = notebook.transaction(
+            weather_state_key,
+            {
+                "events": {},
+                "storm_observations": {},
+                "completed_event_ids": [],
+            },
+            updater
+        )
+
+        status = get_value(result, "status")
+
+        if status == "busy":
+            sleep(ARCHIVE_RETRY_INTERVAL)
+            continue
+
+        if status != "ok":
+            print(
+                "WEATHER EVENT RETRY UPDATE FAILED:",
+                event_id,
+                status
+            )
+            return False
+
+        return True
+
+
 # ==========================================
 # WEATHER ARCHIVE
 # ==========================================
@@ -264,22 +333,22 @@ def get_ready_events(
         y = coordinate.get("y")
 
         if (
-            not isinstance(x, (int, float))
-            or isinstance(x, bool)
-            or not isinstance(y, (int, float))
-            or isinstance(y, bool)
+            not is_number(x)
+            or not is_number(y)
         ):
             continue
 
         dissipates_at = event.get("storm_dissipates_at_gh")
 
-        if (
-            not isinstance(dissipates_at, (int, float))
-            or isinstance(dissipates_at, bool)
-        ):
+        if not is_number(dissipates_at):
             continue
 
         if now_game_hour < dissipates_at:
+            continue
+
+        retry_after = event.get("retry_after_game_hour", 0)
+
+        if is_number(retry_after) and now_game_hour < retry_after:
             continue
 
         remaining_hours = (
@@ -472,11 +541,25 @@ def has_destination_capacity(
         if station_count is None:
             return False
 
-    required_count = (
-        cargo_count
-        + station_count
-        + COLLECT_BATCH_MAX
-    )
+        # One thunderstorm deposit contains at most four units.
+        # Cargo already collected counts toward that limit.
+        remaining_collection = max(
+            0,
+            STORM_GLASS_DEPOSIT_MAX - cargo_count
+        )
+
+        required_count = (
+            station_count
+            + cargo_count
+            + remaining_collection
+        )
+
+    else:
+
+        required_count = (
+            cargo_count
+            + COLLECT_BATCH_MAX
+        )
 
     residue = None
 
@@ -796,6 +879,17 @@ def collect_at_coordinate(
         if is_stalled(drone):
             return "error"
 
+        current_cargo = cargo.count(
+            drone,
+            expected_item_id
+        )
+
+        if (
+            expected_item_id == "storm_glass"
+            and current_cargo >= STORM_GLASS_DEPOSIT_MAX
+        ):
+            return "complete"
+
         snapshot = get_inventory_snapshot(outpost_id)
 
         if not has_destination_capacity(
@@ -831,6 +925,13 @@ def collect_at_coordinate(
                 and amount > 0
             ):
                 collected = True
+
+            if (
+                expected_item_id == "storm_glass"
+                and cargo.count(drone, expected_item_id)
+                >= STORM_GLASS_DEPOSIT_MAX
+            ):
+                return "complete"
 
             continue
 
@@ -908,7 +1009,7 @@ def process_event(
         if result == "empty":
 
             if not collected_this_event:
-                print("EVENT CURRENTLY EMPTY:", event_id)
+                print("EVENT CURRENTLY EMPTY; WILL RETRY:", event_id)
 
                 if not return_to_service(drone, service_station):
                     return False
@@ -931,10 +1032,6 @@ def process_event(
 
             if not deliver_cargo(drone, drone_station):
                 return False
-
-            # Delivery leaves the drone at the Drone Station.
-            # Return to the Service Station and refuel before
-            # checking capacity and starting the next trip.
 
             if not return_to_service(drone, service_station):
                 return False
@@ -959,9 +1056,6 @@ def process_event(
     if get_cargo_items(drone):
         print("CARGO REMAINS AFTER DELIVERY:", get_cargo_items(drone))
         return False
-
-    # Final delivery also leaves the drone at the Drone Station.
-    # Return to the Service Station before marking the event complete.
 
     if not return_to_service(drone, service_station):
         return False
@@ -1067,12 +1161,18 @@ def run(
 
         if result == "empty":
 
-            if not mark_weather_event_empty(
+            retry_at = (
+                clock.elapsed_game_hours()
+                + EMPTY_EVENT_RETRY_HOURS
+            )
+
+            if not defer_weather_event(
                 notebook,
                 weather_state_key,
-                event["event_id"]
+                event["event_id"],
+                retry_at
             ):
-                print("EMPTY EVENT ARCHIVE CLEANUP FAILED")
+                print("EMPTY EVENT RETRY UPDATE FAILED")
                 return
 
             skipped_event_ids.add(event["event_id"])

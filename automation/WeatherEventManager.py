@@ -22,11 +22,21 @@ MAX_PENDING_EVENTS = 50
 MAX_READY_EVENTS = 50
 MAX_COMPLETED_EVENT_IDS = 20
 
+STORM_END_RECEIVE_GRACE_HOURS = 4.0
+
+CHANNEL_STORM_KINDS = {
+    "broadcast": "thunderstorm",
+    "frozen": "dust",
+    "coastal": "dust",
+    "geothermal": "dust",
+    "volcanic": "dust",
+    "deep": "dust",
+}
+
 RESIDUE_LIFETIMES = {
     "dust": 48.0,
     "thunderstorm": 96.0,
 }
-
 
 notebook = get_component("notebook")
 clock = get_component("clock")
@@ -48,6 +58,14 @@ def get_value(obj, key, default=None):
         return obj.get(key, default)
 
     return getattr(obj, key, default)
+
+
+def is_number(value):
+
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+    )
 
 
 # ==========================================
@@ -131,8 +149,7 @@ def trim_event_history(state, now_game_hour=None):
 
             if (
                 lifetime is not None
-                and isinstance(dissipates_at, (int, float))
-                and not isinstance(dissipates_at, bool)
+                and is_number(dissipates_at)
                 and now_game_hour >= dissipates_at + lifetime
             ):
 
@@ -148,10 +165,7 @@ def trim_event_history(state, now_game_hour=None):
 
             ready_at = event.get("ready_game_hour")
 
-            if (
-                not isinstance(ready_at, (int, float))
-                or isinstance(ready_at, bool)
-            ):
+            if not is_number(ready_at):
                 ready_at = None
 
             ready_ids.append((
@@ -173,10 +187,6 @@ def trim_event_history(state, now_game_hour=None):
                 completed_ids,
                 event_id
             )
-
-    # Sort READY events by the time they became ready.
-    # Events without a valid timestamp are treated as oldest.
-    # Original dictionary order is preserved when timestamps match.
 
     ready_ids.sort(
         key=lambda item: (
@@ -320,57 +330,24 @@ def attach_event_observations(state, event_id):
     if not isinstance(station_records, dict):
         return False
 
-    latest_estimate = None
     observation_count = 0
-    storm_kinds = set()
 
     for record in station_records.values():
 
         if not isinstance(record, dict):
             continue
 
-        storm_kind = record.get("storm_kind")
-
-        if storm_kind in ("dust", "thunderstorm"):
-            storm_kinds.add(storm_kind)
-
         estimate = record.get("estimated_dissipation_gh")
 
-        if (
-            not isinstance(estimate, (int, float))
-            or isinstance(estimate, bool)
-        ):
-            continue
+        if is_number(estimate):
+            observation_count += 1
 
-        observation_count += 1
-
-        if (
-            latest_estimate is None
-            or estimate > latest_estimate
-        ):
-            latest_estimate = estimate
-
-    if latest_estimate is None:
+    if event.get("storm_observation_count") == observation_count:
         return False
 
-    changed = (
-        event.get("storm_dissipates_at_gh") != latest_estimate
-        or event.get("storm_observation_count") != observation_count
-    )
+    event["storm_observation_count"] = observation_count
 
-    if changed:
-        event["storm_dissipates_at_gh"] = latest_estimate
-        event["storm_observation_count"] = observation_count
-
-    if len(storm_kinds) == 1:
-
-        storm_kind = next(iter(storm_kinds))
-
-        if event.get("storm_kind") != storm_kind:
-            event["storm_kind"] = storm_kind
-            changed = True
-
-    return changed
+    return True
 
 
 # ==========================================
@@ -397,15 +374,9 @@ def cache_event(event_id, event):
 
     if status == "collecting" and isinstance(packets, dict):
 
-        for number, packet in packets.items():
+        for number in packets:
 
-            if not isinstance(packet, dict):
-                continue
-
-            data = packet.get("data")
-
-            if isinstance(data, str):
-                cached["packets"][str(number)] = data
+            cached["packets"][str(number)] = True
 
     event_cache[event_id] = cached
 
@@ -434,24 +405,35 @@ def should_skip_packet(packet):
         if event_id in completed_ids:
             return True
 
+        event = state["events"].get(event_id)
+
+        if isinstance(event, dict):
+
+            if event.get("status") == "ready":
+                return True
+
+            packets = event.get("packets")
+
+            if (
+                isinstance(packets, dict)
+                and str(packet["number"]) in packets
+            ):
+                return True
+
     cached = event_cache.get(event_id)
 
     if not isinstance(cached, dict):
         return False
 
-    status = cached.get("status")
-
-    if status == "ready":
+    if cached.get("status") == "ready":
         return True
 
-    if status == "collecting":
+    if cached.get("status") == "collecting":
 
-        existing = cached.get(
-            "packets", {}
-        ).get(str(packet["number"]))
-
-        if existing == packet["data"]:
-            return True
+        return (
+            str(packet["number"])
+            in cached.get("packets", {})
+        )
 
     return False
 
@@ -465,8 +447,12 @@ def validate_packet(record):
     event_id = get_value(record, "event_id")
     number = get_value(record, "number")
     total = get_value(record, "total")
+    channel = get_value(record, "channel")
     data = get_value(record, "data")
     checksum = get_value(record, "checksum")
+    emitted_at = get_value(record, "emitted_at_gh")
+    expires_at = get_value(record, "expires_at_gh")
+    source_station_id = get_value(record, "source_station_id")
 
     if not isinstance(event_id, str) or not event_id:
         return None
@@ -474,16 +460,15 @@ def validate_packet(record):
     if (
         not isinstance(number, int)
         or isinstance(number, bool)
-    ):
-        return None
-
-    if (
-        not isinstance(total, int)
+        or not isinstance(total, int)
         or isinstance(total, bool)
     ):
         return None
 
     if number < 1 or total < 1 or number > total:
+        return None
+
+    if channel not in CHANNEL_STORM_KINDS:
         return None
 
     if not isinstance(data, str):
@@ -492,6 +477,18 @@ def validate_packet(record):
     if (
         not isinstance(checksum, int)
         or isinstance(checksum, bool)
+    ):
+        return None
+
+    if not is_number(emitted_at) or not is_number(expires_at):
+        return None
+
+    if expires_at <= emitted_at:
+        return None
+
+    if (
+        not isinstance(source_station_id, str)
+        or not source_station_id
     ):
         return None
 
@@ -526,14 +523,26 @@ def validate_packet(record):
     if calculated_checksum != checksum:
         return None
 
+    storm_kind = CHANNEL_STORM_KINDS[channel]
+    dissipates_at = (
+        float(expires_at)
+        - STORM_END_RECEIVE_GRACE_HOURS
+    )
+
     return {
         "event_id": event_id,
         "number": number,
         "total": total,
+        "channel": channel,
+        "storm_kind": storm_kind,
         "data": data,
         "checksum": checksum,
         "dx": dx,
         "dy": dy,
+        "emitted_at_gh": float(emitted_at),
+        "expires_at_gh": float(expires_at),
+        "storm_dissipates_at_gh": dissipates_at,
+        "source_station_id": source_station_id,
     }
 
 
@@ -593,11 +602,7 @@ def validate_stored_packet(
     if (
         not isinstance(packet.get("dx"), int)
         or isinstance(packet.get("dx"), bool)
-    ):
-        return False
-
-    if (
-        not isinstance(packet.get("dy"), int)
+        or not isinstance(packet.get("dy"), int)
         or isinstance(packet.get("dy"), bool)
     ):
         return False
@@ -605,25 +610,20 @@ def validate_stored_packet(
     if packet["dx"] != dx or packet["dy"] != dy:
         return False
 
-    if "checksum" in packet:
+    checksum = packet.get("checksum")
 
-        checksum = packet.get("checksum")
+    if (
+        not isinstance(checksum, int)
+        or isinstance(checksum, bool)
+    ):
+        return False
 
-        if (
-            not isinstance(checksum, int)
-            or isinstance(checksum, bool)
-        ):
-            return False
+    calculated_checksum = sum(
+        ord(character)
+        for character in data
+    )
 
-        calculated_checksum = sum(
-            ord(character)
-            for character in data
-        )
-
-        if calculated_checksum != checksum:
-            return False
-
-    return True
+    return calculated_checksum == checksum
 
 
 # ==========================================
@@ -731,6 +731,13 @@ def save_packet(packet):
             event = {
                 "event_id": event_id,
                 "total": packet["total"],
+                "channel": packet["channel"],
+                "storm_kind": packet["storm_kind"],
+                "emitted_at_gh": packet["emitted_at_gh"],
+                "expires_at_gh": packet["expires_at_gh"],
+                "storm_dissipates_at_gh": (
+                    packet["storm_dissipates_at_gh"]
+                ),
                 "packets": {},
                 "status": "collecting",
                 "coordinate": None,
@@ -740,72 +747,36 @@ def save_packet(packet):
             outcome["event_created"] = True
 
         if not isinstance(event, dict):
+            outcome["duplicate"] = True
             return state
 
         if event.get("status") == "ready":
             outcome["duplicate"] = True
             return state
 
-        if event.get("total") != packet["total"]:
+        # A repeated event ID with inconsistent metadata is ignored.
+        # It must not invalidate an already stored valid packet set.
 
-            reason = (
-                "total mismatch: stored="
-                + str(event.get("total"))
-                + " received="
-                + str(packet["total"])
-            )
-
-            mark_event_conflict(event, reason)
-
-            outcome["conflict"] = True
-            outcome["conflict_reason"] = reason
-
-            trim_event_history(
-                state,
-                clock.elapsed_game_hours()
-            )
+        if (
+            event.get("total") != packet["total"]
+            or event.get("channel") != packet["channel"]
+            or event.get("emitted_at_gh") != packet["emitted_at_gh"]
+            or event.get("expires_at_gh") != packet["expires_at_gh"]
+        ):
+            outcome["duplicate"] = True
             return state
 
         packets = event.get("packets")
 
         if not isinstance(packets, dict):
-
-            mark_event_conflict(
-                event,
-                "invalid packet archive"
-            )
-
-            outcome["conflict"] = True
-            outcome["conflict_reason"] = "invalid packet archive"
-
-            trim_event_history(
-                state,
-                clock.elapsed_game_hours()
-            )
+            outcome["duplicate"] = True
             return state
 
-        existing = packets.get(packet_number)
+        # Keep the first checksum-valid record for each packet number.
+        # Ignore all later copies of that number.
 
-        if existing is not None:
-
-            if (
-                isinstance(existing, dict)
-                and existing.get("data") == packet["data"]
-            ):
-                outcome["duplicate"] = True
-                return state
-
-            reason = "different data for packet " + packet_number
-
-            mark_event_conflict(event, reason)
-
-            outcome["conflict"] = True
-            outcome["conflict_reason"] = reason
-
-            trim_event_history(
-                state,
-                clock.elapsed_game_hours()
-            )
+        if packet_number in packets:
+            outcome["duplicate"] = True
             return state
 
         packets[packet_number] = {
@@ -964,6 +935,7 @@ def collect_station_transmissions(station_id):
             print(
                 "WEATHER EVENT READY:",
                 packet["event_id"],
+                event["storm_kind"],
                 "COORDINATE:",
                 coordinate["x"],
                 coordinate["y"],
