@@ -698,13 +698,12 @@ def load_required_materials(caster):
 
             continue
 
-        if buffered >= quantity:
-            take_quantity = quantity
-        else:
-            take_quantity = max(
-                0,
-                quantity - loaded
-            )
+        # Take only the amount still missing from the crucible.
+        # Any excess already in the input buffer remains there.
+        take_quantity = max(
+            0,
+            quantity - loaded
+        )
 
         print(
             "MATERIAL BEFORE TAKE:",
