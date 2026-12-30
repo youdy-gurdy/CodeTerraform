@@ -2,7 +2,7 @@
 # BIO LAB
 # ==========================================
 
-from bio_exchange.lab import run
+from bio_exchange.lab.controller import run
 
 
 POLL_INTERVAL = 5
