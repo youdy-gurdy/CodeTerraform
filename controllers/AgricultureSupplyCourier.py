@@ -1,9 +1,11 @@
 # ==========================================
-# AGRICULTURE SUPPLY COURIER v1.2
+# AGRICULTURE SUPPLY COURIER v1.3
 #
 # DESIGN:
 # - Replenish low agriculture supplies from a remote Warehouse.
-# - Transport materials via Depot and recover partial deliveries.
+# - Limit Depot requests to available drone cargo capacity.
+# - Load each supplied quantity completely before the next request.
+# - Skip a material when its Depot response times out.
 # - Recharge and repeat continuously.
 # ==========================================
 
@@ -52,6 +54,7 @@ DRONE_STATION_TYPES = (
 
 THROTTLE = 1
 POLL_INTERVAL = 5
+REQUEST_TIMEOUT = 60
 CHARGE_TARGET = 1.0
 
 
@@ -148,7 +151,8 @@ def get_home_material_counts():
         return None
 
     if (
-        not snapshot.get("success")
+        not isinstance(snapshot, dict)
+        or not snapshot.get("success")
         or snapshot.get("errors")
         or HOME_OUTPOST_ID not in snapshot.get(
             "scanned_outposts",
@@ -159,6 +163,8 @@ def get_home_material_counts():
         print(
             "HOME AGRICULTURE SUPPLY SCAN FAILED:",
             snapshot.get("errors")
+            if isinstance(snapshot, dict)
+            else "INVALID SNAPSHOT"
         )
 
         return None
@@ -214,7 +220,8 @@ def get_source_material_counts():
         return None
 
     if (
-        not snapshot.get("success")
+        not isinstance(snapshot, dict)
+        or not snapshot.get("success")
         or snapshot.get("errors")
         or SOURCE_OUTPOST_ID not in snapshot.get(
             "scanned_outposts",
@@ -225,6 +232,8 @@ def get_source_material_counts():
         print(
             "SOURCE AGRICULTURE SUPPLY SCAN FAILED:",
             snapshot.get("errors")
+            if isinstance(snapshot, dict)
+            else "INVALID SNAPSHOT"
         )
 
         return None
@@ -238,6 +247,9 @@ def get_source_material_counts():
 
     for equipment in snapshot.get("equipment", []):
 
+        if not isinstance(equipment, dict):
+            continue
+
         if equipment.get("outpost_id") != SOURCE_OUTPOST_ID:
             continue
 
@@ -250,6 +262,9 @@ def get_source_material_counts():
         warehouse_count += 1
 
         for stack in equipment.get("stacks", []):
+
+            if not isinstance(stack, dict):
+                continue
 
             material_id = stack.get("item_id")
 
@@ -353,6 +368,9 @@ def request_material(
         print("SIGNAL BUS NOT FOUND")
         return 0
 
+    if quantity <= 0:
+        return 0
+
     request = send_supply_request(
         comms,
         depot_id,
@@ -378,7 +396,9 @@ def request_material(
         quantity
     )
 
-    while True:
+    waited = 0
+
+    while waited < REQUEST_TIMEOUT:
 
         if is_stalled(drone):
 
@@ -395,7 +415,9 @@ def request_material(
         )
 
         if response is None:
+
             sleep(POLL_INTERVAL)
+            waited += POLL_INTERVAL
             continue
 
         if not response.get("success"):
@@ -463,6 +485,15 @@ def request_material(
         )
 
         return moved
+
+    print(
+        "AGRICULTURE SUPPLY RESPONSE TIMEOUT:",
+        material_id,
+        "WAITED:",
+        waited
+    )
+
+    return 0
 
 
 # ==========================================
@@ -934,13 +965,14 @@ def deliver_to_home(
 
 def run(drone):
 
-    print("=== AGRICULTURE SUPPLY COURIER v1.2 ===")
+    print("=== AGRICULTURE SUPPLY COURIER v1.3 ===")
 
     print("HOME OUTPOST:", HOME_OUTPOST_ID)
     print("SOURCE OUTPOST:", SOURCE_OUTPOST_ID)
     print("AGRICULTURE SUPPLIES:", MATERIALS)
     print("STOCK THRESHOLD:", HOME_STOCK_THRESHOLD)
     print("STOCK CAPACITY:", HOME_STOCK_CAPACITY)
+    print("REQUEST TIMEOUT:", REQUEST_TIMEOUT)
 
     home_station = resolve_drone_station(
         HOME_OUTPOST_ID
@@ -1201,8 +1233,8 @@ def run(drone):
 
         # ----------------------------------
         # Request and load agriculture supplies.
-        # Do not advance until the requested
-        # quantity has been fully loaded.
+        # Request quantity never exceeds the
+        # available cargo capacity.
         # ----------------------------------
 
         loaded_total = 0
@@ -1249,6 +1281,19 @@ def run(drone):
                 material_id
             )
 
+            if (
+                not isinstance(available_space, int)
+                or isinstance(available_space, bool)
+                or available_space <= 0
+            ):
+
+                print(
+                    "AGRICULTURE SUPPLY SKIPPED - NO CARGO SPACE:",
+                    material_id
+                )
+
+                continue
+
             request_quantity = min(
                 quantity_needed,
                 available_space,
@@ -1256,12 +1301,6 @@ def run(drone):
             )
 
             if request_quantity <= 0:
-
-                print(
-                    "AGRICULTURE SUPPLY SKIPPED - NO CARGO SPACE:",
-                    material_id
-                )
-
                 continue
 
             print(
@@ -1277,46 +1316,30 @@ def run(drone):
             )
 
             # ----------------------------------
-            # Keep retrying the same material
-            # if the Depot request fails.
+            # Send one request only.
+            # Timeout or failure skips this
+            # material and advances to the next.
             # ----------------------------------
 
-            while True:
+            supplied = request_material(
+                drone,
+                source_station.id,
+                material_id,
+                request_quantity
+            )
 
-                if is_stalled(drone):
-
-                    print(
-                        "AGRICULTURE SUPPLY REQUEST STOPPED:",
-                        material_id
-                    )
-
-                    return
-
-                supplied = request_material(
-                    drone,
-                    source_station.id,
-                    material_id,
-                    request_quantity
-                )
-
-                if supplied > 0:
-                    break
+            if supplied <= 0:
 
                 print(
-                    "AGRICULTURE SUPPLY REQUEST RETRY:",
+                    "AGRICULTURE SUPPLY REQUEST SKIPPED:",
                     material_id
                 )
 
-                drone.set_status(
-                    "Waiting for agriculture supply request"
-                )
-
-                sleep(POLL_INTERVAL)
+                continue
 
             # ----------------------------------
-            # Load the entire supplied quantity.
-            # Do not move to the next material
-            # while any quantity remains.
+            # Load the entire supplied quantity
+            # before requesting another material.
             # ----------------------------------
 
             completed, loaded = load_supplied_material(
