@@ -1,6 +1,6 @@
 # ==========================================
 # STORAGE MANAGER
-# PIONEER INTEGRATION v1.3
+# PIONEER INTEGRATION v1.4
 # DESIGN:
 # - Deliver Pioneer cargo to the largest existing material Warehouse.
 # - Pick up items from the least-stocked Warehouses first.
@@ -175,7 +175,7 @@ def get_outpost_warehouses(outpost_id):
         for equipment in snapshot.get("equipment", [])
         if (
             equipment.get("outpost_id") == outpost_id
-            and equipment.get("type") == "warehouse"
+            and equipment.get("type") in ("warehouse", "large_warehouse")
         )
     ]
 
@@ -741,7 +741,7 @@ def find_empty_destination(
                 properties=properties,
                 equipment_id=warehouse["id"],
                 equipment_name=warehouse.get("name"),
-                equipment_type="warehouse",
+                equipment_type=warehouse.get("type", "warehouse"),
                 allocated=quantity,
                 unallocated=0,
                 existing_count=warehouse.get("count", 0),
@@ -773,13 +773,32 @@ def find_destination(
     item_id,
     quantity,
     properties=None,
-    pioneer_id=DEFAULT_PIONEER_ID
+    pioneer_id=DEFAULT_PIONEER_ID,
+    destination_equipment_id=None
 ):
 
     warehouses, error = get_outpost_warehouses(outpost_id)
 
     if error:
         return error
+
+    if destination_equipment_id is not None:
+
+        warehouses = [
+            warehouse
+            for warehouse in warehouses
+            if warehouse.get("id") == destination_equipment_id
+        ]
+
+        if not warehouses:
+
+            return make_result(
+                False,
+                "destination_warehouse_missing",
+                "The selected destination Warehouse was not found in this Outpost.",
+                outpost_id=outpost_id,
+                equipment_id=destination_equipment_id
+            )
 
     matching = []
 
@@ -810,7 +829,7 @@ def find_destination(
             matching.append({
                 "equipment_id": warehouse.get("id"),
                 "equipment_name": warehouse.get("name"),
-                "equipment_type": "warehouse",
+                "equipment_type": warehouse.get("type", "warehouse"),
                 "item_id": item_id,
                 "properties": stack.get("properties"),
                 "count": stack.get("count", 0),
@@ -924,7 +943,7 @@ def find_destination(
         properties=resolved_properties,
         equipment_id=destination["equipment_id"],
         equipment_name=destination["equipment_name"],
-        equipment_type="warehouse",
+        equipment_type=destination["equipment_type"],
         allocated=quantity,
         unallocated=0,
         slot_index=destination["slot_index"],
@@ -938,7 +957,8 @@ def preflight_pioneer_delivery(
     item_id,
     quantity,
     pioneer_id=DEFAULT_PIONEER_ID,
-    properties=None
+    properties=None,
+    destination_equipment_id=None
 ):
 
     if (
@@ -1009,7 +1029,8 @@ def preflight_pioneer_delivery(
         item_id,
         quantity,
         properties,
-        pioneer_id
+        pioneer_id,
+        destination_equipment_id
     )
 
     if not destination.get("success"):
@@ -1040,7 +1061,8 @@ def execute_pioneer_delivery(
     item_id,
     quantity,
     pioneer_id=DEFAULT_PIONEER_ID,
-    properties=None
+    properties=None,
+    destination_equipment_id=None
 ):
 
     preflight = preflight_pioneer_delivery(
@@ -1048,7 +1070,8 @@ def execute_pioneer_delivery(
         item_id,
         quantity,
         pioneer_id,
-        properties
+        properties,
+        destination_equipment_id
     )
 
     if not preflight.get("success"):

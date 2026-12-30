@@ -501,7 +501,8 @@ def return_cargo_to_base(
                     item_id,
                     quantity,
                     pioneer_id=pioneer.id,
-                    properties=properties
+                    properties=properties,
+                    destination_equipment_id=selected_equipment_id
                 )
 
                 if not result.get("success"):
