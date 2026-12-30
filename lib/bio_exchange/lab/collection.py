@@ -352,12 +352,20 @@ def get_pending_count(
     luminizer,
     conditioner,
     dna_sequencer,
-    caster=None
+    caster=None,
+    lab_output_fragment_id=None
 ):
     """
     Returns:
         int  : inventory count was read successfully
         None : at least one required inventory read failed
+
+    fragment_id:
+        Fragment ID used for specimen and processing inventories.
+
+    lab_output_fragment_id:
+        Fragment ID used specifically for Lab Output.
+        This can differ from fragment_id during Caster processing.
 
     A failed inventory read must never be treated as zero.
     """
@@ -372,11 +380,17 @@ def get_pending_count(
     ):
         total += 1
 
+    output_fragment_id = (
+        lab_output_fragment_id
+        if lab_output_fragment_id is not None
+        else fragment_id
+    )
+
     try:
 
         total += get_stack_count(
             lab.output.stacks(),
-            fragment_id
+            output_fragment_id
         )
 
     except Exception as error:
@@ -675,7 +689,8 @@ def select_fragment_to_collect(
                 luminizer,
                 conditioner,
                 dna_sequencer,
-                caster
+                caster,
+                lab_output_fragment_id=fragment_id
             )
 
             if pending is None:
