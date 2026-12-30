@@ -1,5 +1,5 @@
 # ==========================================
-# CONSTRUCTION CONTROLLER v1.9
+# CONSTRUCTION CONTROLLER v2.0
 # Battery-aware construction with dynamic cargo return destinations
 # ==========================================
 
@@ -284,6 +284,9 @@ def return_cargo_to_base(
         "registered items"
     )
 
+    # Resolve every cargo variant before moving so destinations can be grouped.
+    outpost_groups = []
+
     for variant in cargo:
 
         item_id = variant["item_id"]
@@ -352,11 +355,6 @@ def return_cargo_to_base(
 
             return False
 
-        print(
-            "Cargo return Warehouse selected:",
-            selected_equipment_id
-        )
-
         warehouse_position, error = get_warehouse_position(
             selected_outpost_id,
             selected_equipment_id
@@ -373,98 +371,179 @@ def return_cargo_to_base(
 
         warehouse_x, warehouse_y = warehouse_position
 
+        group = None
+
+        for existing_group in outpost_groups:
+
+            if existing_group["outpost_id"] == selected_outpost_id:
+                group = existing_group
+                break
+
+        if group is None:
+
+            group = {
+                "outpost_id": selected_outpost_id,
+                "warehouses": [],
+            }
+
+            outpost_groups.append(group)
+
+        warehouse = None
+
+        for existing_warehouse in group["warehouses"]:
+
+            if existing_warehouse["equipment_id"] == selected_equipment_id:
+                warehouse = existing_warehouse
+                break
+
+        if warehouse is None:
+
+            warehouse = {
+                "equipment_id": selected_equipment_id,
+                "x": warehouse_x,
+                "y": warehouse_y,
+                "deliveries": [],
+            }
+
+            group["warehouses"].append(warehouse)
+
+        warehouse["deliveries"].append({
+            "item_id": item_id,
+            "properties": properties,
+            "quantity": quantity,
+        })
+
+    # Visit all selected Warehouses in one Outpost before returning home.
+    for group in outpost_groups:
+
+        selected_outpost_id = group["outpost_id"]
+        warehouses = group["warehouses"]
+
         print(
-            "Traveling to destination Warehouse:",
-            selected_equipment_id,
-            warehouse_x,
-            warehouse_y
+            "Cargo return Outpost route:",
+            selected_outpost_id,
+            "Warehouses:",
+            len(warehouses)
         )
 
-        if not travel_with_reserve(
-            pioneer,
-            warehouse_x,
-            warehouse_y,
-            base_x,
-            base_y,
-            fallback_outpost_id
-        ):
+        for warehouse_index, warehouse in enumerate(warehouses):
+
+            selected_equipment_id = warehouse["equipment_id"]
+            warehouse_x = warehouse["x"]
+            warehouse_y = warehouse["y"]
+
+            remaining_stops = []
+
+            for remaining_warehouse in warehouses[warehouse_index + 1:]:
+
+                remaining_stops.append((
+                    remaining_warehouse["x"],
+                    remaining_warehouse["y"]
+                ))
 
             print(
-                "Cargo return stopped: Warehouse navigation failed",
-                selected_equipment_id
+                "Traveling to destination Warehouse:",
+                selected_equipment_id,
+                warehouse_x,
+                warehouse_y
             )
 
-            return False
+            if not travel_with_reserve(
+                pioneer,
+                warehouse_x,
+                warehouse_y,
+                base_x,
+                base_y,
+                fallback_outpost_id,
+                remaining_stops
+            ):
 
-        distance = pioneer.nav.get_distance_to(
-            warehouse_x,
-            warehouse_y
-        )
+                print(
+                    "Cargo return stopped: Warehouse navigation failed",
+                    selected_equipment_id
+                )
 
-        if distance > 2:
+                return False
+
+            distance = pioneer.nav.get_distance_to(
+                warehouse_x,
+                warehouse_y
+            )
+
+            if distance > 2:
+
+                print(
+                    "Cargo return stopped: Warehouse not reached",
+                    selected_equipment_id,
+                    "DISTANCE:",
+                    round(distance, 2)
+                )
+
+                return False
+
+            stop(pioneer)
 
             print(
-                "Cargo return stopped: Warehouse not reached",
+                "Warehouse service area reached:",
                 selected_equipment_id,
                 "DISTANCE:",
                 round(distance, 2)
             )
 
-            return False
+            for delivery in warehouse["deliveries"]:
 
-        stop(pioneer)
+                item_id = delivery["item_id"]
+                properties = delivery["properties"]
+                quantity = delivery["quantity"]
+
+                result = execute_pioneer_delivery(
+                    selected_outpost_id,
+                    item_id,
+                    quantity,
+                    pioneer_id=pioneer.id,
+                    properties=properties
+                )
+
+                if not result.get("success"):
+
+                    print(
+                        "Cargo return transfer failed:",
+                        item_id,
+                        selected_outpost_id,
+                        "STATUS:",
+                        result.get("status"),
+                        "MESSAGE:",
+                        result.get("message"),
+                        "TRANSFER STATUS:",
+                        result.get("transfer_status"),
+                        "TRANSFER MESSAGE:",
+                        result.get("transfer_message"),
+                        "MOVED:",
+                        result.get("moved"),
+                        "REQUESTED:",
+                        result.get("requested"),
+                        "TRANSFER ERROR:",
+                        result.get("transfer_error")
+                    )
+
+                    return False
+
+                print(
+                    "Cargo returned:",
+                    item_id,
+                    quantity,
+                    "OUTPOST:",
+                    selected_outpost_id,
+                    "EQUIPMENT:",
+                    result.get("equipment_id")
+                )
 
         print(
-            "Warehouse service area reached:",
-            selected_equipment_id,
-            "DISTANCE:",
-            round(distance, 2)
+            "Cargo return Outpost deliveries completed:",
+            selected_outpost_id
         )
 
-        result = execute_pioneer_delivery(
-            selected_outpost_id,
-            item_id,
-            quantity,
-            pioneer_id=pioneer.id,
-            properties=properties
-        )
-
-        if not result.get("success"):
-
-            print(
-                "Cargo return transfer failed:",
-                item_id,
-                selected_outpost_id,
-                "STATUS:",
-                result.get("status"),
-                "MESSAGE:",
-                result.get("message"),
-                "TRANSFER STATUS:",
-                result.get("transfer_status"),
-                "TRANSFER MESSAGE:",
-                result.get("transfer_message"),
-                "MOVED:",
-                result.get("moved"),
-                "REQUESTED:",
-                result.get("requested"),
-                "TRANSFER ERROR:",
-                result.get("transfer_error")
-            )
-
-            return False
-
-        print(
-            "Cargo returned:",
-            item_id,
-            quantity,
-            "OUTPOST:",
-            selected_outpost_id,
-            "EQUIPMENT:",
-            result.get("equipment_id")
-        )
-
-        print("Returning to base after cargo delivery")
-
+        # Return home only after every Warehouse in this Outpost was serviced.
         if not return_to_base(
             pioneer,
             base_x,
@@ -538,7 +617,7 @@ def run(
     excluded_blueprint_ids=None
 ):
 
-    print("=== CONSTRUCTION CONTROLLER V1.9 ===")
+    print("=== CONSTRUCTION CONTROLLER V2.0 ===")
     print("Pioneer:", pioneer.id)
     print("Outpost:", outpost_id)
 
