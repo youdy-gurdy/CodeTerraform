@@ -1,4 +1,3 @@
-
 # ============================================================
 # BIO CASTER MATERIAL COURIER v1.0
 #
@@ -9,6 +8,7 @@
 # - Use four 500-unit Cargo Pods.
 # - Deliver through the destination Depot unload protocol.
 # - Let the Depot Controller transfer materials to Warehouses.
+# - Deliver existing cargo before collecting new materials.
 # ============================================================
 
 from transport.drone import (
@@ -341,14 +341,19 @@ def validate_drone_cargo(drone):
 
         return False
 
-    if cargo.total_count(drone) > 0:
+    # Existing cargo is allowed.
+    # It will be delivered to the destination of the next
+    # valid Bio Lab material request before new materials
+    # are collected.
+
+    existing_count = cargo.total_count(drone)
+
+    if existing_count > 0:
 
         print(
-            "UNEXPECTED EXISTING CARGO:",
+            "EXISTING CARGO WILL BE DELIVERED:",
             cargo.items(drone)
         )
-
-        return False
 
     return True
 
@@ -1043,7 +1048,7 @@ def process_material_request(
     print("DESTINATION:", destination_outpost_id)
     print("MATERIALS:", materials)
 
-    # Charge before leaving the destination Outpost.
+    # Charge before traveling to the destination Depot.
     if not service.charge_at_station(
         drone,
         destination_service,
@@ -1054,8 +1059,77 @@ def process_material_request(
 
         return "initial_charge_failed", {}
 
-    remaining = dict(materials)
     delivered_total = {}
+
+    # --------------------------------------------------------
+    # RECOVER EXISTING CARGO
+    # --------------------------------------------------------
+
+    existing_count = cargo.total_count(
+        drone
+    )
+
+    if existing_count > 0:
+
+        existing_items = cargo.items(
+            drone
+        )
+
+        print(
+            "DELIVERING EXISTING CARGO:",
+            existing_items
+        )
+
+        drone.set_status(
+            "Delivering existing cargo to Bio Caster destination"
+        )
+
+        existing_delivered, delivery_success = deliver_cargo(
+            drone,
+            destination_station
+        )
+
+        if not delivery_success:
+
+            print(
+                "EXISTING CARGO DELIVERY FAILED:",
+                existing_delivered
+            )
+
+            return (
+                "existing_cargo_delivery_failed",
+                existing_delivered
+            )
+
+        for item_id, amount in existing_delivered.items():
+
+            delivered_total[item_id] = (
+                delivered_total.get(item_id, 0)
+                + amount
+            )
+
+        if cargo.total_count(drone) > 0:
+
+            print(
+                "EXISTING CARGO REMAINS:",
+                cargo.items(drone)
+            )
+
+            return (
+                "existing_cargo_delivery_incomplete",
+                delivered_total
+            )
+
+        print(
+            "EXISTING CARGO DELIVERY COMPLETED:",
+            existing_delivered
+        )
+
+    # --------------------------------------------------------
+    # COLLECT NEW MATERIALS
+    # --------------------------------------------------------
+
+    remaining = dict(materials)
 
     # Each trip carries at most four material types.
     # Each type is limited to one 500-unit Cargo Pod.
@@ -1290,9 +1364,17 @@ def run(drone):
 
         if received is None:
 
-            drone.set_status(
-                "Waiting for Bio Caster material request"
-            )
+            if cargo.total_count(drone) > 0:
+
+                drone.set_status(
+                    "Holding existing cargo until destination request"
+                )
+
+            else:
+
+                drone.set_status(
+                    "Waiting for Bio Caster material request"
+                )
 
             sleep(POLL_INTERVAL)
             continue

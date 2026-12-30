@@ -149,12 +149,136 @@ def log_collection_order_state(
         )
 
 
-def get_caster_material_inventory(lab, caster, item_ids):
+def transfer_caster_materials_to_input(
+    lab,
+    caster,
+    required_materials
+):
 
     warehouses = get_local_warehouses(lab)
 
-    if not warehouses:
-        return None
+    try:
+
+        input_stacks = caster.input.stacks()
+        chamber_materials = caster.materials()
+
+    except Exception as error:
+
+        print(
+            "CASTER MATERIAL STATE READ FAILED:",
+            str(error)
+        )
+
+        return False
+
+    if not isinstance(chamber_materials, dict):
+        return False
+
+    for item_id, required_quantity in required_materials.items():
+
+        buffered = get_stack_count(
+            input_stacks,
+            item_id
+        )
+
+        loaded = chamber_materials.get(
+            item_id,
+            0
+        )
+
+        if (
+            not isinstance(loaded, int)
+            or isinstance(loaded, bool)
+            or loaded < 0
+        ):
+            return False
+
+        needed = max(
+            0,
+            required_quantity - buffered - loaded
+        )
+
+        if needed <= 0:
+            continue
+
+        for warehouse in warehouses:
+
+            if needed <= 0:
+                break
+
+            try:
+
+                source_count = get_stack_count(
+                    warehouse.stacks(),
+                    item_id
+                )
+
+            except Exception as error:
+
+                print(
+                    "CASTER MATERIAL SOURCE READ FAILED:",
+                    warehouse.id,
+                    item_id,
+                    str(error)
+                )
+
+                continue
+
+            quantity = min(
+                needed,
+                source_count
+            )
+
+            if quantity <= 0:
+                continue
+
+            result = execute_transfer(
+                warehouse.id,
+                caster.id,
+                item_id,
+                quantity,
+                None
+            )
+
+            if (
+                result.get("success")
+                and result.get("status") == "completed"
+                and result.get("moved") == quantity
+            ):
+
+                needed -= quantity
+
+                print(
+                    "CASTER MATERIAL TRANSFERRED:",
+                    item_id,
+                    quantity,
+                    "FROM:",
+                    warehouse.id,
+                    "TO:",
+                    caster.id
+                )
+
+            else:
+
+                print(
+                    "CASTER MATERIAL TRANSFER FAILED:",
+                    item_id,
+                    "WAREHOUSE:",
+                    warehouse.id,
+                    "STATUS:",
+                    result.get("status"),
+                    "MOVED:",
+                    result.get("moved"),
+                    "MESSAGE:",
+                    result.get("message")
+                )
+
+    return True
+
+
+def get_caster_material_inventory(lab, caster, item_ids):
+
+    warehouses = get_local_warehouses(lab)
 
     totals = {
         item_id: 0
@@ -1562,6 +1686,15 @@ def request_caster_materials(
         item_id: quantity * casts_needed
         for item_id, quantity in per_cast.items()
     }
+
+    transfer_status = transfer_caster_materials_to_input(
+        lab,
+        caster,
+        total_required
+    )
+
+    if not transfer_status:
+        return "material_inventory_unavailable", request_sequence
 
     available = get_caster_material_inventory(
         lab,
