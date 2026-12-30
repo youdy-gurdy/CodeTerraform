@@ -1,8 +1,10 @@
 # ==========================================
-# AGRICULTURE SUPPLY COURIER v1.3
+# AGRICULTURE SUPPLY COURIER v1.4
 #
 # DESIGN:
+# - Recover existing Drone Cargo at startup.
 # - Replenish low agriculture supplies from a remote Warehouse.
+# - Include existing Cargo in the Home stock capacity calculation.
 # - Limit Depot requests to available drone cargo capacity.
 # - Load each supplied quantity completely before the next request.
 # - Skip a material when its Depot response times out.
@@ -709,9 +711,14 @@ def load_existing_station_output(
         if output_stock <= 0:
             continue
 
+        cargo_stock = cargo.count(
+            drone,
+            material_id
+        )
+
         quantity_needed = max(
             0,
-            HOME_STOCK_CAPACITY - home_stock
+            HOME_STOCK_CAPACITY - home_stock - cargo_stock
         )
 
         available_space = cargo.space_for(
@@ -960,12 +967,83 @@ def deliver_to_home(
 
 
 # ==========================================
+# STARTUP CARGO RECOVERY
+# ==========================================
+
+def recover_existing_cargo(
+    drone,
+    home_station
+):
+
+    existing_count = cargo.total_count(
+        drone
+    )
+
+    if existing_count <= 0:
+        print("STARTUP CARGO: EMPTY")
+        return True
+
+    existing_items = cargo.items(
+        drone
+    )
+
+    print(
+        "STARTUP CARGO RECOVERY:",
+        existing_items,
+        "TOTAL:",
+        existing_count
+    )
+
+    unsupported_items = [
+        item_id
+        for item_id in existing_items
+        if item_id not in MATERIALS
+    ]
+
+    if unsupported_items:
+
+        print(
+            "STARTUP CARGO RECOVERY BLOCKED - UNSUPPORTED MATERIALS:",
+            unsupported_items
+        )
+
+        return False
+
+    if not deliver_to_home(
+        drone,
+        home_station
+    ):
+
+        print("STARTUP CARGO RECOVERY FAILED")
+        return False
+
+    remaining_count = cargo.total_count(
+        drone
+    )
+
+    if remaining_count > 0:
+
+        print(
+            "STARTUP CARGO RECOVERY INCOMPLETE:",
+            cargo.items(drone),
+            "TOTAL:",
+            remaining_count
+        )
+
+        return False
+
+    print("STARTUP CARGO RECOVERY COMPLETED")
+
+    return True
+
+
+# ==========================================
 # MAIN
 # ==========================================
 
 def run(drone):
 
-    print("=== AGRICULTURE SUPPLY COURIER v1.3 ===")
+    print("=== AGRICULTURE SUPPLY COURIER v1.4 ===")
 
     print("HOME OUTPOST:", HOME_OUTPOST_ID)
     print("SOURCE OUTPOST:", SOURCE_OUTPOST_ID)
@@ -1008,6 +1086,15 @@ def run(drone):
     ):
 
         print("INITIAL CHARGING FAILED")
+        return
+
+    # Recover cargo left by a previous run before
+    # calculating any new agriculture supply demand.
+    if not recover_existing_cargo(
+        drone,
+        home_station
+    ):
+        print("STARTUP CARGO RECOVERY BLOCKED - COURIER STOPPED")
         return
 
     at_source = False
@@ -1268,9 +1355,14 @@ def run(drone):
 
                 continue
 
+            cargo_stock = cargo.count(
+                drone,
+                material_id
+            )
+
             quantity_needed = max(
                 0,
-                HOME_STOCK_CAPACITY - home_stock
+                HOME_STOCK_CAPACITY - home_stock - cargo_stock
             )
 
             if quantity_needed <= 0:
