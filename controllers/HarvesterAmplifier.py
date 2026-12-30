@@ -8,7 +8,7 @@
 # - Perform no other Harvester operations.
 # ============================================================
 AMPLIFIER_THRESHOLD = 1.0
-POLL_INTERVAL = 1
+POLL_INTERVAL = 30
 
 
 def log(message):
