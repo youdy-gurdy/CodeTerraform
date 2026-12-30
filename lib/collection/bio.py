@@ -1,16 +1,18 @@
 # ==========================================
 # BIO COLLECTION
-# Capacity-aware single-site biomass collection
+# Capacity-aware, stock-priority biomass collection
 #
 # DESIGN:
 # - Receive biome-specific sites from the entrypoint.
+# - Prioritize sites containing the least-stocked available
+#   Life Form at the host outpost.
+# - Skip sites during cooldown.
 # - Check all remaining samples at each site before departure.
 # - Visit only sites whose complete sample output fits in Warehouses.
-# - Collect all available species in one extraction.
+# - Collect available species through the existing extractor flow.
 # - Return to the host outpost after every extraction.
-# - Deliver all collected samples before selecting another site.
+# - Deliver collected samples before selecting another site.
 # - Recharge at the drone service station.
-# - Skip sites during cooldown or when warehouse capacity is insufficient.
 # - Reuse shared drone transport helpers.
 # - Request Depot permission before unloading.
 # ==========================================
@@ -28,6 +30,7 @@ THROTTLE = 1.0
 POLL_INTERVAL = 5
 ARRIVAL_DISTANCE = 2
 CHARGE_TARGET = 1.0
+
 
 DRONE_STATION_TYPES = (
     "drone_station",
@@ -381,6 +384,56 @@ def has_site_warehouse_capacity(
 
 
 # ==========================================
+# SITE PRIORITY
+# ==========================================
+
+def get_outpost_material_counts(snapshot, outpost_id):
+
+    outposts = snapshot.get("outposts", {})
+
+    outpost = outposts.get(outpost_id)
+
+    if not isinstance(outpost, dict):
+        return None
+
+    material_totals = outpost.get("material_totals")
+
+    if not isinstance(material_totals, dict):
+        return None
+
+    return material_totals
+
+
+def get_site_priority(requests, inventory):
+
+    if not requests or inventory is None:
+        return None
+
+    lowest_item_id = None
+    lowest_count = None
+
+    for request in requests:
+
+        item_id = request["item_id"]
+        count = inventory.get(item_id, 0)
+
+        if not isinstance(count, (int, float)) or count < 0:
+            return None
+
+        if (
+            lowest_count is None
+            or count < lowest_count
+        ):
+            lowest_item_id = item_id
+            lowest_count = count
+
+    if lowest_item_id is None:
+        return None
+
+    return lowest_count, lowest_item_id
+
+
+# ==========================================
 # SITE SELECTION
 # ==========================================
 
@@ -396,8 +449,23 @@ def select_ready_site(
     if snapshot is None:
         return None
 
-    for target_x, target_y in sites:
+    inventory = get_outpost_material_counts(
+        snapshot,
+        outpost_id
+    )
 
+    if inventory is None:
+        print("OUTPOST INVENTORY DATA INVALID:", outpost_id)
+        return None
+
+    candidates = []
+
+    for site_index, site in enumerate(sites):
+
+        target_x, target_y = site
+
+        # Cooldown or another active extraction:
+        # skip this site and consider the next candidate.
         if not journal.is_ready(target_x, target_y):
             continue
 
@@ -410,8 +478,49 @@ def select_ready_site(
         if requests is None:
             continue
 
-        print("READY SITE FOUND:", target_x, target_y)
-        print("SITE SAMPLES:", requests)
+        priority = get_site_priority(
+            requests,
+            inventory
+        )
+
+        if priority is None:
+            print(
+                "SITE PRIORITY CHECK FAILED:",
+                target_x,
+                target_y
+            )
+            continue
+
+        stock_count, item_id = priority
+
+        candidates.append((
+            stock_count,
+            site_index,
+            target_x,
+            target_y,
+            item_id,
+            requests,
+        ))
+
+    # Lowest current stock first.
+    # The original SITES order is retained when counts are equal.
+    candidates.sort(
+        key=lambda candidate: (
+            candidate[0],
+            candidate[1]
+        )
+    )
+
+    for candidate in candidates:
+
+        (
+            stock_count,
+            site_index,
+            target_x,
+            target_y,
+            item_id,
+            requests,
+        ) = candidate
 
         if not has_site_warehouse_capacity(
             outpost_id,
@@ -430,6 +539,13 @@ def select_ready_site(
             "SITE SELECTED:",
             target_x,
             target_y
+        )
+
+        print(
+            "LOWEST STOCK SAMPLE:",
+            item_id,
+            "STOCK:",
+            stock_count
         )
 
         return target_x, target_y
@@ -810,9 +926,8 @@ def run(drone, outpost_id, sites):
             ):
                 return
 
-            # The next iteration starts at the outpost,
-            # checks warehouse capacity again, and selects
-            # another site only when every sample can fit.
+            # The next iteration obtains a fresh inventory snapshot,
+            # recalculates stock priority, and selects another site.
             continue
 
         drone.set_status(
@@ -820,6 +935,3 @@ def run(drone, outpost_id, sites):
             "error"
         )
         return
-
-
-run(self, OUTPOST_ID, SITES)
