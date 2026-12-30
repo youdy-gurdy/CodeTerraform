@@ -1,5 +1,5 @@
 # ==========================================
-# DRONE NAVIGATION v1.1
+# DRONE NAVIGATION v1.2
 # Unified drone movement
 # ==========================================
 
@@ -114,9 +114,17 @@ def travel_to_station(
     if drone.current_station() == station_id:
         return True
 
-    action = drone.go_to_station(station_id)
+    while True:
 
-    if action.status not in ("ok", "traveling"):
+        action = drone.go_to_station(station_id)
+
+        if action.status in ("ok", "traveling"):
+            break
+
+        if action.status == "busy":
+            sleep(poll_interval)
+            continue
+
         return False
 
     if not set_throttle(drone, throttle):
