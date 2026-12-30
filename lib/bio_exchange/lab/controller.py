@@ -1,3 +1,4 @@
+
 # ==========================================
 # BIO LAB CONTROLLER
 # BIOME-INDEPENDENT BIO EXCHANGE PROCESSING
@@ -193,6 +194,7 @@ def run(
     sequence = 0
     material_request_state = {}
     material_request_sequence = 0
+    selection_state = {}
 
     while True:
 
@@ -304,7 +306,8 @@ def run(
             poll_interval,
             result_timeout,
             material_request_state,
-            material_request_sequence
+            material_request_sequence,
+            selection_state
         )
 
         if fragment_id is None:
@@ -325,7 +328,8 @@ def run(
             comms,
             poll_interval,
             result_timeout,
-            sequence
+            sequence,
+            selection_state
         )
 
         if status == "not_found":

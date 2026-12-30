@@ -7,122 +7,236 @@ from bio_exchange.orders import get_remaining_requirements
 from bio_exchange.lab.routing import (
     get_value,
     get_stack_count,
-    get_exchange_input_count,
     request_caster_recipe,
     request_caster_materials,
 )
 
 
 # ==========================================
-# COLLECTION ORDER DIAGNOSTICS
+# COLLECTION DIAGNOSTICS
 # ==========================================
 
-def get_collection_order_state(exchange, fragment_id, caster=None):
-
-    order = exchange.active_order()
-
-    if order is None:
-        return {
-            "order_id": None,
-            "requested_fragment": fragment_id,
-            "active_order": None,
-        }
-
-    remaining = get_remaining_requirements(order)
-
-    recipe_id = None
-
-    if caster is not None:
-        try:
-            recipe_id = caster.recipe()
-        except Exception:
-            pass
-
-    tracked_ids = [fragment_id]
-
-    if recipe_id and recipe_id not in tracked_ids:
-        tracked_ids.append(recipe_id)
-
-    def get_values(source, item_ids):
-
-        if not isinstance(source, dict):
-            return {}
-
-        return {
-            item_id: source.get(item_id, 0)
-            for item_id in item_ids
-        }
-
-    state = {
-        "order_id": get_value(order, "id"),
-        "requested_fragment": fragment_id,
-        "caster_recipe": recipe_id,
-        "requires": get_values(
-            get_value(order, "requires", {}),
-            tracked_ids
-        ),
-        "delivered": get_values(
-            get_value(order, "delivered", {}),
-            tracked_ids
-        ),
-        "in_transit": get_values(
-            get_value(order, "in_transit", {}),
-            tracked_ids
-        ),
-        "remaining": get_values(
-            remaining,
-            tracked_ids
-        ),
-    }
-
-    if caster is not None and recipe_id is not None:
-
-        try:
-            state["caster_output"] = get_stack_count(
-                caster.output.stacks(),
-                recipe_id
-            )
-        except Exception:
-            state["caster_output"] = "unavailable"
-
-        try:
-            state["exchange_input"] = get_exchange_input_count(
-                exchange,
-                recipe_id
-            )
-        except Exception:
-            state["exchange_input"] = "unavailable"
-
-    return state
-
-
-def log_collection_order_state(
-    label,
-    exchange,
-    fragment_id,
-    caster=None
-):
+def get_diagnostic_stacks(port):
 
     try:
-        state = get_collection_order_state(
-            exchange,
-            fragment_id,
-            caster
-        )
+        stacks = port.stacks()
 
-        print(
-            "COLLECTION ORDER DIAGNOSTIC:",
-            label,
-            state
+        return [
+            {
+                "id": stack.id,
+                "count": stack.count,
+            }
+            for stack in stacks
+            if stack.count > 0
+        ]
+
+    except Exception as error:
+        return {"read_error": str(error)}
+
+
+def get_diagnostic_count(port, fragment_id):
+
+    try:
+        return get_stack_count(
+            port.stacks(),
+            fragment_id
         )
 
     except Exception as error:
+        return {"read_error": str(error)}
 
-        print(
-            "COLLECTION ORDER DIAGNOSTIC FAILED:",
-            label,
-            str(error)
+
+def build_collection_diagnostic(
+    lab,
+    order,
+    luminizer,
+    conditioner,
+    dna_sequencer,
+    caster,
+    pending_fragment_id,
+    lab_output_fragment_id
+):
+
+    pending = {}
+
+    specimen = lab.specimen
+
+    pending["lab_specimen"] = (
+        1
+        if (
+            specimen is not None
+            and specimen.fragment_id == pending_fragment_id
         )
+        else 0
+    )
+
+    pending["lab_output"] = get_diagnostic_count(
+        lab.output,
+        lab_output_fragment_id
+    )
+
+    if luminizer is not None:
+
+        pending["luminizer_input"] = get_diagnostic_count(
+            luminizer.input,
+            pending_fragment_id
+        )
+
+        pending["luminizer_output"] = get_diagnostic_count(
+            luminizer.output,
+            pending_fragment_id
+        )
+
+        try:
+            chamber = luminizer.chamber
+
+            pending["luminizer_chamber"] = (
+                1
+                if (
+                    chamber is not None
+                    and chamber.fragment_id == pending_fragment_id
+                )
+                else 0
+            )
+
+        except Exception as error:
+            pending["luminizer_chamber"] = {
+                "read_error": str(error)
+            }
+
+    if conditioner is not None:
+
+        pending["conditioner_input"] = get_diagnostic_count(
+            conditioner.input,
+            pending_fragment_id
+        )
+
+        pending["conditioner_output"] = get_diagnostic_count(
+            conditioner.output,
+            pending_fragment_id
+        )
+
+        try:
+            pending["conditioner_chamber"] = (
+                1
+                if conditioner.fragment() == pending_fragment_id
+                else 0
+            )
+
+        except Exception as error:
+            pending["conditioner_chamber"] = {
+                "read_error": str(error)
+            }
+
+    if dna_sequencer is not None:
+
+        pending["dna_sequencer_input"] = get_diagnostic_count(
+            dna_sequencer.input,
+            pending_fragment_id
+        )
+
+        pending["dna_sequencer_output"] = get_diagnostic_count(
+            dna_sequencer.output,
+            pending_fragment_id
+        )
+
+        try:
+            chamber = dna_sequencer.chamber
+
+            pending["dna_sequencer_chamber"] = (
+                1
+                if (
+                    chamber is not None
+                    and chamber.fragment_id == pending_fragment_id
+                )
+                else 0
+            )
+
+        except Exception as error:
+            pending["dna_sequencer_chamber"] = {
+                "read_error": str(error)
+            }
+
+    if caster is not None:
+
+        pending["caster_input"] = get_diagnostic_count(
+            caster.input,
+            pending_fragment_id
+        )
+
+        try:
+            pending["caster_chamber"] = (
+                1
+                if caster.fragment() == pending_fragment_id
+                else 0
+            )
+
+        except Exception as error:
+            pending["caster_chamber"] = {
+                "read_error": str(error)
+            }
+
+        pending["caster_output"] = get_diagnostic_count(
+            caster.output,
+            lab_output_fragment_id
+        )
+
+    try:
+        order_state = {
+            "id": get_value(order, "id"),
+            "status": get_value(order, "status"),
+            "requires": get_value(order, "requires"),
+            "delivered": get_value(order, "delivered"),
+            "in_transit": get_value(order, "in_transit"),
+            "remaining": get_remaining_requirements(order),
+            "required_genes": get_value(order, "required_genes"),
+        }
+
+    except Exception as error:
+        order_state = {"read_error": str(error)}
+
+    try:
+        lab_specimen = None
+
+        if specimen is not None:
+            lab_specimen = {
+                "fragment_id": specimen.fragment_id,
+                "stage": specimen.stage,
+                "recipe": specimen.recipe,
+            }
+
+    except Exception as error:
+        lab_specimen = {"read_error": str(error)}
+
+    try:
+        lab_output = get_diagnostic_stacks(lab.output)
+    except Exception as error:
+        lab_output = {"read_error": str(error)}
+
+    caster_state = None
+
+    if caster is not None:
+
+        try:
+            caster_state = {
+                "recipe": caster.recipe(),
+                "required_fragment": caster.required_fragment(),
+                "chamber_fragment": caster.fragment(),
+                "materials": caster.materials(),
+                "input": get_diagnostic_stacks(caster.input),
+                "output": get_diagnostic_stacks(caster.output),
+            }
+
+        except Exception as error:
+            caster_state = {"read_error": str(error)}
+
+    return {
+        "order": order_state,
+        "lab_specimen": lab_specimen,
+        "lab_output": lab_output,
+        "pending_by_location": pending,
+        "caster": caster_state,
+    }
 
 
 # ==========================================
@@ -195,7 +309,8 @@ def request_collection(
     comms,
     poll_interval,
     result_timeout,
-    sequence
+    sequence,
+    selection_state=None
 ):
 
     request_id, sequence = next_request_id(
@@ -218,22 +333,25 @@ def request_collection(
         + lab.id
     )
 
+    if selection_state is None:
+        selection_state = {}
+
+    clock = get_component("clock")
+    day = clock.get_day() if clock is not None else "?"
+    tick = clock.tick() if clock is not None else "?"
+
     payload = {
         "request_id": request_id,
         "fragment_id": fragment_id,
         "reply_channel": result_channel,
+        "order_id": selection_state.get("order_id"),
+        "reason": selection_state.get("reason", "required_fragment"),
+        "remaining": selection_state.get("remaining"),
+        "pending": selection_state.get("pending"),
+        "needed": selection_state.get("needed"),
+        "request_day": day,
+        "request_tick": tick,
     }
-
-    print("------------------------------------------")
-    print("REQUESTING FRAGMENT:", fragment_id)
-    print("REQUEST ID:", request_id)
-
-    log_collection_order_state(
-        "BEFORE REQUEST",
-        exchange,
-        fragment_id,
-        caster
-    )
 
     sent = comms.send(
         command_channel,
@@ -243,11 +361,39 @@ def request_collection(
     if get_value(sent, "status") != "ok":
 
         print(
-            "COLLECTION REQUEST SEND FAILED:",
-            get_value(sent, "message", "")
+            "[COLLECT-WARN] request_send_failed",
+            "lab=" + lab.id,
+            "collector=" + collector.id,
+            "fragment=" + fragment_id,
+            "request=" + request_id
         )
 
         return "send_failed", sequence
+
+    diagnostic = selection_state.get("diagnostic")
+
+    if isinstance(diagnostic, dict):
+
+        diagnostic["collector"] = collector.id
+        diagnostic["collector_cargo"] = collector.cargo
+
+    print(
+        "[COLLECT-DECISION]",
+        {
+            "day": day,
+            "tick": tick,
+            "request_id": request_id,
+            "lab": lab.id,
+            "collector": collector.id,
+            "order_id": payload["order_id"],
+            "fragment": fragment_id,
+            "reason": payload["reason"],
+            "remaining": payload["remaining"],
+            "pending": payload["pending"],
+            "needed": payload["needed"],
+            "diagnostic": diagnostic,
+        }
+    )
 
     elapsed = 0
 
@@ -278,35 +424,12 @@ def request_collection(
 
                         status = response.get("status")
 
-                        print(
-                            "COLLECTION RESULT:",
-                            status
-                        )
-
-                        log_collection_order_state(
-                            "AFTER RESULT",
-                            exchange,
-                            fragment_id,
-                            caster
-                        )
-
                         return status, sequence
 
         if (
             lab.specimen is None
             and collector.cargo is not None
         ):
-
-            print(
-                "COLLECTOR CARGO DETECTED AFTER REQUEST"
-            )
-
-            log_collection_order_state(
-                "AFTER CARGO DETECTED",
-                exchange,
-                fragment_id,
-                caster
-            )
 
             return "collected", sequence
 
@@ -318,25 +441,13 @@ def request_collection(
         and collector.cargo is not None
     ):
 
-        log_collection_order_state(
-            "AFTER CARGO DETECTED",
-            exchange,
-            fragment_id,
-            caster
-        )
-
         return "collected", sequence
 
     print(
-        "COLLECTION REQUEST TIMEOUT:",
-        fragment_id
-    )
-
-    log_collection_order_state(
-        "AFTER TIMEOUT",
-        exchange,
-        fragment_id,
-        caster
+        "[COLLECT-WARN] request_timeout",
+        "collector=" + collector.id,
+        "fragment=" + fragment_id,
+        "request=" + request_id
     )
 
     return "timeout", sequence
@@ -531,11 +642,17 @@ def select_fragment_to_collect(
     poll_interval=5,
     result_timeout=120,
     material_request_state=None,
-    material_request_sequence=0
+    material_request_sequence=0,
+    selection_state=None
 ):
 
     if material_request_state is None:
         material_request_state = {}
+
+    if selection_state is None:
+        selection_state = {}
+
+    selection_state.clear()
 
     order = exchange.active_order()
 
@@ -714,16 +831,26 @@ def select_fragment_to_collect(
 
             needed = remaining - pending
 
-            print(
-                "CAST PLAN:",
-                "TARGET:", fragment_id,
-                "RAW:", raw_fragment_id,
-                "ORDER REMAINING:", remaining,
-                "PENDING:", pending,
-                "NEEDED:", needed
-            )
-
             if needed > 0:
+
+                selection_state.update({
+                    "order_id": get_value(order, "id"),
+                    "reason": "caster_raw_material_required",
+                    "remaining": remaining,
+                    "pending": pending,
+                    "needed": needed,
+                    "diagnostic": build_collection_diagnostic(
+                        lab,
+                        order,
+                        luminizer,
+                        conditioner,
+                        dna_sequencer,
+                        caster,
+                        raw_fragment_id,
+                        fragment_id
+                    ),
+                })
+
                 return raw_fragment_id, material_request_sequence
 
             continue
@@ -743,15 +870,26 @@ def select_fragment_to_collect(
 
         needed = remaining - pending
 
-        print(
-            "FRAGMENT PLAN:",
-            fragment_id,
-            "ORDER REMAINING:", remaining,
-            "PENDING:", pending,
-            "NEEDED:", needed
-        )
-
         if needed > 0:
+
+            selection_state.update({
+                "order_id": get_value(order, "id"),
+                "reason": "required_fragment",
+                "remaining": remaining,
+                "pending": pending,
+                "needed": needed,
+                "diagnostic": build_collection_diagnostic(
+                    lab,
+                    order,
+                    luminizer,
+                    conditioner,
+                    dna_sequencer,
+                    caster,
+                    fragment_id,
+                    fragment_id
+                ),
+            })
+
             return fragment_id, material_request_sequence
 
     return None, material_request_sequence

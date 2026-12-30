@@ -243,10 +243,12 @@ def transfer_caster_materials_to_input(
             str(error)
         )
 
-        return False
+        return None
 
     if not isinstance(chamber_materials, dict):
-        return False
+        return None
+
+    failed_items = []
 
     for item_id, required_quantity in required_materials.items():
 
@@ -265,7 +267,7 @@ def transfer_caster_materials_to_input(
             or isinstance(loaded, bool)
             or loaded < 0
         ):
-            return False
+            return None
 
         needed = max(
             0,
@@ -274,6 +276,8 @@ def transfer_caster_materials_to_input(
 
         if needed <= 0:
             continue
+
+        original_needed = needed
 
         for warehouse in warehouses:
 
@@ -337,6 +341,8 @@ def transfer_caster_materials_to_input(
                 print(
                     "CASTER MATERIAL TRANSFER FAILED:",
                     item_id,
+                    "QUANTITY:",
+                    quantity,
                     "WAREHOUSE:",
                     warehouse.id,
                     "STATUS:",
@@ -347,7 +353,20 @@ def transfer_caster_materials_to_input(
                     result.get("message")
                 )
 
-    return True
+        if needed > 0:
+
+            failed_items.append(item_id)
+
+            print(
+                "CASTER MATERIAL TRANSFER INCOMPLETE:",
+                item_id,
+                "REQUIRED:",
+                original_needed,
+                "UNTRANSFERRED:",
+                needed
+            )
+
+    return failed_items
 
 
 def get_caster_material_inventory(lab, caster, item_ids):
@@ -1065,6 +1084,20 @@ def request_caster_materials(
 
     try:
 
+        current_recipe = caster.recipe()
+
+        if current_recipe != recipe_id:
+
+            print(
+                "CASTER MATERIAL PLAN SKIPPED:",
+                "REQUESTED RECIPE:",
+                recipe_id,
+                "CURRENT RECIPE:",
+                current_recipe
+            )
+
+            return "recipe_mismatch", request_sequence
+
         required = caster.required_materials()
 
     except Exception as error:
@@ -1117,8 +1150,13 @@ def request_caster_materials(
 
     try:
 
-        output_pending = get_stack_count(
+        caster_output_pending = get_stack_count(
             caster.output.stacks(),
+            recipe_id
+        )
+
+        lab_output_pending = get_stack_count(
+            lab.output.stacks(),
             recipe_id
         )
 
@@ -1132,10 +1170,12 @@ def request_caster_materials(
         return "output_state_unavailable", request_sequence
 
     # BioOrder.in_transit already includes Exchange Input.
+    # Lab Output and Caster Output are separate pending inventories.
     casts_needed = max(
         0,
         remaining_outputs
-        - output_pending
+        - caster_output_pending
+        - lab_output_pending
     )
 
     if casts_needed <= 0:
@@ -1145,8 +1185,10 @@ def request_caster_materials(
             recipe_id,
             "REMAINING:",
             remaining_outputs,
-            "OUTPUT PENDING:",
-            output_pending,
+            "CASTER OUTPUT:",
+            caster_output_pending,
+            "LAB OUTPUT:",
+            lab_output_pending,
             "CASTS NEEDED:",
             casts_needed
         )
@@ -1158,13 +1200,15 @@ def request_caster_materials(
         for item_id, quantity in per_cast.items()
     }
 
-    transfer_status = transfer_caster_materials_to_input(
+    # Only transfer one cast's materials at a time.
+    # The full remaining requirement is still used for supply planning.
+    transfer_failures = transfer_caster_materials_to_input(
         lab,
         caster,
-        total_required
+        per_cast
     )
 
-    if not transfer_status:
+    if transfer_failures is None:
         return "material_inventory_unavailable", request_sequence
 
     available = get_caster_material_inventory(
@@ -1216,7 +1260,9 @@ def request_caster_materials(
         "ORDER REMAINING:",
         remaining_outputs,
         "CASTER OUTPUT:",
-        output_pending,
+        caster_output_pending,
+        "LAB OUTPUT:",
+        lab_output_pending,
         "CASTS NEEDED:",
         casts_needed,
         "PER CAST:",
@@ -1227,11 +1273,18 @@ def request_caster_materials(
         available,
         "IN FLIGHT:",
         pending_materials,
+        "TRANSFER FAILED:",
+        transfer_failures,
         "DEFICIT:",
         materials
     )
 
     if not materials:
+
+        if transfer_failures:
+
+            return "material_transfer_pending", request_sequence
+
         return "materials_satisfied", request_sequence
 
     request_sequence += 1

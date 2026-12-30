@@ -98,13 +98,14 @@ def process_request(collector, comms, command):
 
         return
 
-    print("------------------------------------------")
-    print("COLLECTION REQUEST:", fragment_id)
-    print("REQUEST ID:", request_id)
-
     if collector.cargo is not None:
 
-        print("COLLECTOR CARGO OCCUPIED")
+        print(
+            "[COLLECT-WARN] cargo_occupied",
+            "collector=" + collector.id,
+            "fragment=" + fragment_id,
+            "request=" + request_id
+        )
 
         send_result(
             comms,
@@ -127,7 +128,12 @@ def process_request(collector, comms, command):
 
     if location is None:
 
-        print("FRAGMENT NOT FOUND:", fragment_id)
+        print(
+            "[COLLECT-WARN] fragment_not_found",
+            "collector=" + collector.id,
+            "fragment=" + fragment_id,
+            "request=" + request_id
+        )
 
         send_result(
             comms,
@@ -141,9 +147,6 @@ def process_request(collector, comms, command):
 
         return
 
-    print("TARGET LOCATION:", location.coords)
-    print("DISTANCE:", location.distance)
-
     collector.set_status(
         "Collecting " + fragment_id
     )
@@ -154,7 +157,24 @@ def process_request(collector, comms, command):
 
     if result.status == "ok":
 
-        print("FRAGMENT COLLECTED:", fragment_id)
+        clock = get_component("clock")
+        day = clock.get_day() if clock is not None else "?"
+        tick = clock.tick() if clock is not None else "?"
+
+        print(
+            "[COLLECTED]",
+            "day=" + str(day),
+            "tick=" + str(tick),
+            "collector=" + collector.id,
+            "order=" + str(command.get("order_id")),
+            "fragment=" + fragment_id,
+            "reason=" + str(command.get("reason")),
+            "remaining=" + str(command.get("remaining")),
+            "pending=" + str(command.get("pending")),
+            "needed=" + str(command.get("needed")),
+            "request=" + request_id,
+            "location=" + str(location.coords)
+        )
 
         response = make_result(
             collector,
@@ -170,10 +190,11 @@ def process_request(collector, comms, command):
     else:
 
         print(
-            "COLLECTION FAILED:",
-            fragment_id,
-            result.status,
-            result.message
+            "[COLLECT-WARN] collection_failed",
+            "collector=" + collector.id,
+            "fragment=" + fragment_id,
+            "status=" + str(result.status),
+            "request=" + request_id
         )
 
         response = make_result(
@@ -193,8 +214,6 @@ def process_request(collector, comms, command):
         reply_channel,
         response
     )
-
-    print("------------------------------------------")
 
 
 # ==========================================
