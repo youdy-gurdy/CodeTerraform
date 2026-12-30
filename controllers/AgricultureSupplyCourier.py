@@ -1,5 +1,5 @@
 # ==========================================
-# AGRICULTURE SUPPLY COURIER v1.5
+# AGRICULTURE SUPPLY COURIER v1.6
 #
 # DESIGN:
 # - Recover existing Drone Cargo at startup.
@@ -286,6 +286,8 @@ def request_material(
             return 0
 
         if get_response_type(response) != "supply_result":
+            sleep(POLL_INTERVAL)
+            waited += POLL_INTERVAL
             continue
 
         validated = validate_response(
@@ -296,6 +298,12 @@ def request_material(
         )
 
         if not validated.get("success"):
+
+            if validated.get("status") == "unexpected_message":
+
+                sleep(POLL_INTERVAL)
+                waited += POLL_INTERVAL
+                continue
 
             print(
                 "INVALID AGRICULTURE SUPPLY RESPONSE:",
@@ -335,54 +343,164 @@ def request_material(
 
 
 # ==========================================
+# DEPOT OUTPUT
+# ==========================================
+
+def get_station_item_count(station, material_id):
+
+    try:
+        stacks = station.output.stacks()
+
+    except Exception as error:
+
+        print(
+            "DEPOT OUTPUT READ FAILED:",
+            material_id,
+            str(error)
+        )
+
+        return None
+
+    total = 0
+
+    for stack in stacks:
+
+        stack_item = getattr(
+            stack,
+            "id",
+            None
+        )
+
+        if stack_item is None:
+            stack_item = getattr(
+                stack,
+                "item_id",
+                None
+            )
+
+        if stack_item != material_id:
+            continue
+
+        count = getattr(
+            stack,
+            "count",
+            0
+        )
+
+        if (
+            not isinstance(count, int)
+            or isinstance(count, bool)
+            or count < 0
+        ):
+            return None
+
+        total += count
+
+    return total
+
+
+# ==========================================
 # MATERIAL LOADING
 # ==========================================
 
 def load_supplied_material(
     drone,
+    source_station,
     material_id,
     quantity
 ):
 
+    loaded_total = 0
+    waited = 0
+
     if quantity <= 0:
         return 0
 
-    if is_stalled(drone):
-        return 0
-
-    available_space = cargo.space_for(
-        drone,
-        material_id
+    drone.set_status(
+        "Waiting for agriculture supply loading"
     )
 
-    if available_space <= 0:
-        return 0
+    while loaded_total < quantity and waited < REQUEST_TIMEOUT:
 
-    load_quantity = min(
-        quantity,
-        available_space
-    )
+        if is_stalled(drone):
 
-    before = cargo.count(
-        drone,
-        material_id
-    )
+            print(
+                "AGRICULTURE SUPPLY LOADING STOPPED:",
+                material_id,
+                drone.status()
+            )
 
-    cargo.load(
-        drone,
-        material_id,
-        load_quantity
-    )
+            return loaded_total
 
-    after = cargo.count(
-        drone,
-        material_id
-    )
+        output_count = get_station_item_count(
+            source_station,
+            material_id
+        )
 
-    return max(
-        0,
-        after - before
-    )
+        if output_count is None or output_count <= 0:
+
+            sleep(POLL_INTERVAL)
+            waited += POLL_INTERVAL
+            continue
+
+        available_space = cargo.space_for(
+            drone,
+            material_id
+        )
+
+        if available_space <= 0:
+            return loaded_total
+
+        load_quantity = min(
+            quantity - loaded_total,
+            output_count,
+            available_space
+        )
+
+        if load_quantity <= 0:
+
+            sleep(POLL_INTERVAL)
+            waited += POLL_INTERVAL
+            continue
+
+        moved = cargo.load(
+            drone,
+            material_id,
+            load_quantity
+        )
+
+        if (
+            not isinstance(moved, int)
+            or isinstance(moved, bool)
+            or moved < 0
+        ):
+
+            print(
+                "INVALID AGRICULTURE SUPPLY LOAD RESULT:",
+                material_id,
+                moved
+            )
+
+            return loaded_total
+
+        if moved > 0:
+            loaded_total += moved
+
+        else:
+            sleep(POLL_INTERVAL)
+            waited += POLL_INTERVAL
+
+    if loaded_total < quantity:
+
+        print(
+            "AGRICULTURE SUPPLY LOAD INCOMPLETE:",
+            material_id,
+            loaded_total,
+            "/",
+            quantity
+        )
+
+    return loaded_total
 
 
 # ==========================================
@@ -419,6 +537,18 @@ def unload_materials(drone):
                 material_id,
                 after
             )
+
+    remaining = cargo.total_count(drone)
+
+    if remaining > 0:
+
+        print(
+            "AGRICULTURE SUPPLY UNLOAD INCOMPLETE:",
+            cargo.items(drone),
+            remaining
+        )
+
+        return False
 
     return not is_stalled(drone)
 
@@ -643,7 +773,7 @@ def recover_existing_cargo(
 
 def run(drone):
 
-    print("=== AGRICULTURE SUPPLY COURIER v1.5 ===")
+    print("=== AGRICULTURE SUPPLY COURIER v1.6 ===")
 
     home_station = resolve_drone_station(
         HOME_OUTPOST_ID
@@ -728,13 +858,10 @@ def run(drone):
             sleep(POLL_INTERVAL)
             continue
 
-        available_materials = [
-            material_id
+        if not any(
+            source_counts[material_id] > 0
             for material_id in needs_replenishment
-            if source_counts[material_id] > 0
-        ]
-
-        if not available_materials:
+        ):
 
             drone.set_status(
                 "Waiting for agriculture supplies"
@@ -803,7 +930,6 @@ def run(drone):
         # ----------------------------------
 
         loaded_total = 0
-        cargo_full = False
 
         for material_id in MATERIALS:
 
@@ -840,7 +966,6 @@ def run(drone):
                 or available_space <= 0
             ):
 
-                cargo_full = True
                 break
 
             request_quantity = min(
@@ -864,6 +989,7 @@ def run(drone):
 
             loaded = load_supplied_material(
                 drone,
+                source_station,
                 material_id,
                 supplied
             )
@@ -874,7 +1000,6 @@ def run(drone):
             # cannot fit in the remaining Cargo space.
             if loaded < supplied:
 
-                cargo_full = True
                 break
 
             if cargo.space_for(
@@ -882,7 +1007,6 @@ def run(drone):
                 material_id
             ) <= 0:
 
-                cargo_full = True
                 break
 
         # ----------------------------------
