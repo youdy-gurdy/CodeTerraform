@@ -402,11 +402,23 @@ def transfer_output(caster, exchange):
             "exact"
         )
 
-        print("------------------------------------------")
-        print("FORGED FRAGMENT:", stack.id)
-        print("PROPERTIES:", stack.properties)
-        print("DESTINATION:", exchange.id)
-        print("TRANSFER RESULT:", result.status)
+        if result.status == "ok":
+
+            print(
+                "FRAGMENT DELIVERED:",
+                stack.id,
+                "->",
+                exchange.id
+            )
+
+        else:
+
+            print(
+                "FRAGMENT DELIVERY FAILED:",
+                stack.id,
+                "STATUS:",
+                result.status
+            )
 
         return result.status
 
@@ -453,10 +465,6 @@ def load_raw_fragment(caster):
         ):
             continue
 
-        print("------------------------------------------")
-        print("RAW FRAGMENT:", stack.id)
-        print("RAW PROPERTIES:", properties)
-
         # load() pulls the raw fragment directly from input.
         # Do not call input.take() before this operation.
         load_result = caster.load(
@@ -465,10 +473,21 @@ def load_raw_fragment(caster):
             "exact"
         )
 
-        print(
-            "RAW FRAGMENT LOAD:",
-            load_result.status
-        )
+        if load_result.status == "ok":
+
+            print(
+                "RAW FRAGMENT LOADED:",
+                stack.id
+            )
+
+        else:
+
+            print(
+                "RAW FRAGMENT LOAD FAILED:",
+                stack.id,
+                "STATUS:",
+                load_result.status
+            )
 
         return load_result.status
 
@@ -538,19 +557,6 @@ def load_required_materials(caster):
 
         buffer_requirements[item_id] = missing
 
-        print(
-            "MATERIAL INPUT CHECK:",
-            item_id,
-            "REQUIRED:",
-            quantity,
-            "CRUCIBLE:",
-            loaded,
-            "INPUT:",
-            buffered,
-            "TRANSFER NEEDED:",
-            missing
-        )
-
     needs_transfer = any(
         missing > 0
         for missing in buffer_requirements.values()
@@ -576,16 +582,6 @@ def load_required_materials(caster):
             )
 
             if available < missing:
-
-                print(
-                    "MATERIAL UNAVAILABLE:",
-                    item_id,
-                    "NEEDED:",
-                    missing,
-                    "AVAILABLE:",
-                    available
-                )
-
                 return "material_unavailable"
 
         for item_id, missing in buffer_requirements.items():
@@ -625,21 +621,18 @@ def load_required_materials(caster):
                     "unknown"
                 )
 
-                print(
-                    "MATERIAL TRANSFER:",
-                    item_id,
-                    "REQUESTED:",
-                    transfer_quantity,
-                    "STATUS:",
-                    status,
-                    "WAREHOUSE:",
-                    warehouse.id
-                )
-
                 if not result.get("success", False):
 
                     print(
                         "MATERIAL TRANSFER FAILED:",
+                        item_id,
+                        "REQUESTED:",
+                        transfer_quantity,
+                        "STATUS:",
+                        status,
+                        "WAREHOUSE:",
+                        warehouse.id,
+                        "MESSAGE:",
                         result.get("message", "")
                     )
 
@@ -686,16 +679,6 @@ def load_required_materials(caster):
         )
 
         if loaded == quantity:
-
-            print(
-                "MATERIAL ALREADY LOADED:",
-                item_id,
-                "CRUCIBLE:",
-                loaded,
-                "INPUT:",
-                buffered
-            )
-
             continue
 
         # Take only the amount still missing from the crucible.
@@ -703,19 +686,6 @@ def load_required_materials(caster):
         take_quantity = max(
             0,
             quantity - loaded
-        )
-
-        print(
-            "MATERIAL BEFORE TAKE:",
-            item_id,
-            "REQUIRED:",
-            quantity,
-            "CRUCIBLE:",
-            loaded,
-            "INPUT:",
-            buffered,
-            "TAKE:",
-            take_quantity
         )
 
         if take_quantity <= 0:
@@ -745,16 +715,16 @@ def load_required_materials(caster):
             "unknown"
         )
 
-        print(
-            "MATERIAL TAKE:",
-            item_id,
-            "QUANTITY:",
-            take_quantity,
-            "STATUS:",
-            take_status
-        )
-
         if take_status != "ok":
+
+            print(
+                "MATERIAL TAKE FAILED:",
+                item_id,
+                "QUANTITY:",
+                take_quantity,
+                "STATUS:",
+                take_status
+            )
 
             if take_status == "busy":
                 return "busy"
@@ -781,19 +751,6 @@ def load_required_materials(caster):
         )
 
         moved = buffered - after_buffered
-
-        print(
-            "MATERIAL TAKE VERIFY:",
-            item_id,
-            "REQUESTED:",
-            take_quantity,
-            "MOVED FROM INPUT:",
-            moved,
-            "INPUT AFTER:",
-            after_buffered,
-            "CRUCIBLE AFTER:",
-            after_materials
-        )
 
         if moved != take_quantity:
 
@@ -878,18 +835,8 @@ def load_required_materials(caster):
 
 def stop_temperature_controls(caster):
 
-    heat_result = caster.set_heat(0)
-    cool_result = caster.set_cool(0)
-
-    print(
-        "STOP HEAT:",
-        heat_result.status
-    )
-
-    print(
-        "STOP COOL:",
-        cool_result.status
-    )
+    caster.set_heat(0)
+    caster.set_cool(0)
 
 
 def process_chamber(caster):
@@ -932,12 +879,6 @@ def process_chamber(caster):
     high = temperature_range[1]
     temperature = caster.temperature()
 
-    print("------------------------------------------")
-    print("CHAMBER FRAGMENT:", fragment_id)
-    print("TEMPERATURE:", temperature)
-    print("TARGET RANGE:", temperature_range)
-    print("TEMPERATURE RATE:", caster.temp_rate())
-
     if temperature < low:
 
         steam_status = connect_steam(caster)
@@ -949,11 +890,14 @@ def process_chamber(caster):
 
         result = caster.set_heat(30)
 
-        print(
-            "HEATING:",
-            result.status,
-            "POWER: 30"
-        )
+        if result.status != "ok":
+
+            print(
+                "HEATING FAILED:",
+                result.status
+            )
+
+            return "heating_failed"
 
         return "heating"
 
@@ -968,11 +912,14 @@ def process_chamber(caster):
 
         result = caster.set_cool(30)
 
-        print(
-            "COOLING:",
-            result.status,
-            "POWER: 30"
-        )
+        if result.status != "ok":
+
+            print(
+                "COOLING FAILED:",
+                result.status
+            )
+
+            return "cooling_failed"
 
         return "cooling"
 
@@ -1011,11 +958,6 @@ def process_chamber(caster):
 
     result = caster.cast()
 
-    print(
-        "CAST RESULT:",
-        result.status
-    )
-
     if result.status == "ok":
 
         print(
@@ -1048,6 +990,11 @@ def process_chamber(caster):
         )
 
         return "cast_wrong_fragment"
+
+    print(
+        "CAST FAILED:",
+        result.status
+    )
 
     return result.status
 
@@ -1116,6 +1063,9 @@ def run(caster, poll_interval=5):
 
     print("COMMAND CHANNEL:", command_channel)
 
+    last_process_status = None
+    last_output_error = None
+
     while True:
 
         maintain_fluid_connections(caster)
@@ -1154,6 +1104,15 @@ def run(caster, poll_interval=5):
             "ok",
         ):
 
+            if output_status != last_output_error:
+
+                print(
+                    "OUTPUT TRANSFER ERROR:",
+                    output_status
+                )
+
+                last_output_error = output_status
+
             caster.set_status(
                 "Output transfer: " + str(output_status),
                 "warn"
@@ -1162,16 +1121,22 @@ def run(caster, poll_interval=5):
             sleep(poll_interval)
             continue
 
+        last_output_error = None
+
         if caster.fragment() is not None:
 
             status = process_chamber(
                 caster
             )
 
-            print(
-                "BIO CASTER PROCESS:",
-                status
-            )
+            if status != last_process_status:
+
+                print(
+                    "BIO CASTER PROCESS:",
+                    status
+                )
+
+                last_process_status = status
 
             if status == "cast_complete":
 
@@ -1179,6 +1144,7 @@ def run(caster, poll_interval=5):
                     "Cast complete; delivering to Bio Exchange"
                 )
 
+                last_process_status = None
                 continue
 
             if status in (
@@ -1194,13 +1160,17 @@ def run(caster, poll_interval=5):
                 sleep(poll_interval)
                 continue
 
-            caster.set_status(
-                "Caster: " + str(status),
-                "warn"
-            )
+            if status != "materials_ready":
+
+                caster.set_status(
+                    "Caster: " + str(status),
+                    "warn"
+                )
 
             sleep(poll_interval)
             continue
+
+        last_process_status = None
 
         status = load_raw_fragment(
             caster

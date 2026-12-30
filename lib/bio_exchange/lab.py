@@ -42,6 +42,113 @@ def get_exchange_input_count(exchange, item_id):
     )
 
 
+def get_collection_order_state(exchange, fragment_id, caster=None):
+
+    order = exchange.active_order()
+
+    if order is None:
+        return {
+            "order_id": None,
+            "requested_fragment": fragment_id,
+            "active_order": None,
+        }
+
+    remaining = get_remaining_requirements(order)
+
+    recipe_id = None
+
+    if caster is not None:
+        try:
+            recipe_id = caster.recipe()
+        except Exception:
+            pass
+
+    tracked_ids = [fragment_id]
+
+    if recipe_id and recipe_id not in tracked_ids:
+        tracked_ids.append(recipe_id)
+
+    def get_values(source, item_ids):
+        if not isinstance(source, dict):
+            return {}
+
+        return {
+            item_id: source.get(item_id, 0)
+            for item_id in item_ids
+        }
+
+    state = {
+        "order_id": get_value(order, "id"),
+        "requested_fragment": fragment_id,
+        "caster_recipe": recipe_id,
+        "requires": get_values(
+            get_value(order, "requires", {}),
+            tracked_ids
+        ),
+        "delivered": get_values(
+            get_value(order, "delivered", {}),
+            tracked_ids
+        ),
+        "in_transit": get_values(
+            get_value(order, "in_transit", {}),
+            tracked_ids
+        ),
+        "remaining": get_values(
+            remaining,
+            tracked_ids
+        ),
+    }
+
+    if caster is not None and recipe_id is not None:
+
+        try:
+            state["caster_output"] = get_stack_count(
+                caster.output.stacks(),
+                recipe_id
+            )
+        except Exception:
+            state["caster_output"] = "unavailable"
+
+        try:
+            state["exchange_input"] = get_exchange_input_count(
+                exchange,
+                recipe_id
+            )
+        except Exception:
+            state["exchange_input"] = "unavailable"
+
+    return state
+
+
+def log_collection_order_state(
+    label,
+    exchange,
+    fragment_id,
+    caster=None
+):
+
+    try:
+        state = get_collection_order_state(
+            exchange,
+            fragment_id,
+            caster
+        )
+
+        print(
+            "COLLECTION ORDER DIAGNOSTIC:",
+            label,
+            state
+        )
+
+    except Exception as error:
+
+        print(
+            "COLLECTION ORDER DIAGNOSTIC FAILED:",
+            label,
+            str(error)
+        )
+
+
 def get_caster_material_inventory(lab, caster, item_ids):
 
     warehouses = get_local_warehouses(lab)
@@ -346,6 +453,8 @@ def next_request_id(lab, collector, sequence):
 def request_collection(
     lab,
     collector,
+    exchange,
+    caster,
     fragment_id,
     comms,
     poll_interval,
@@ -382,6 +491,13 @@ def request_collection(
     print("------------------------------------------")
     print("REQUESTING FRAGMENT:", fragment_id)
     print("REQUEST ID:", request_id)
+
+    log_collection_order_state(
+        "BEFORE REQUEST",
+        exchange,
+        fragment_id,
+        caster
+    )
 
     sent = comms.send(
         command_channel,
@@ -431,6 +547,13 @@ def request_collection(
                             status
                         )
 
+                        log_collection_order_state(
+                            "AFTER RESULT",
+                            exchange,
+                            fragment_id,
+                            caster
+                        )
+
                         return status, sequence
 
         if (
@@ -440,6 +563,13 @@ def request_collection(
 
             print(
                 "COLLECTOR CARGO DETECTED AFTER REQUEST"
+            )
+
+            log_collection_order_state(
+                "AFTER CARGO DETECTED",
+                exchange,
+                fragment_id,
+                caster
             )
 
             return "collected", sequence
@@ -452,11 +582,25 @@ def request_collection(
         and collector.cargo is not None
     ):
 
+        log_collection_order_state(
+            "AFTER CARGO DETECTED",
+            exchange,
+            fragment_id,
+            caster
+        )
+
         return "collected", sequence
 
     print(
         "COLLECTION REQUEST TIMEOUT:",
         fragment_id
+    )
+
+    log_collection_order_state(
+        "AFTER TIMEOUT",
+        exchange,
+        fragment_id,
+        caster
     )
 
     return "timeout", sequence
@@ -894,11 +1038,14 @@ def route_pending_output(
                     continue
 
                 try:
-                    raw_fragment = caster.find_recipe(recipe_id)
+                    recipe = caster.find_recipe(recipe_id)
                 except Exception:
-                    raw_fragment = None
+                    recipe = None
 
-                if raw_fragment == stack.id:
+                if (
+                    recipe is not None
+                    and recipe.fragment_id == stack.id
+                ):
                     target_recipe = recipe_id
                     break
 
@@ -1895,12 +2042,6 @@ def run(
             "BIO CASTER"
         )
 
-        luminizer = resolve_one(
-            lab,
-            "bio_luminizer",
-            "BIO LUMINIZER"
-        )
-
     else:
 
         luminizer = resolve_one(
@@ -1983,9 +2124,6 @@ def run(
             )
 
             return
-
-        if luminizer is not None and luminizer.outpost.id != lab.outpost.id:
-            luminizer = None
 
     elif luminizer is not None:
 
@@ -2138,6 +2276,8 @@ def run(
         status, sequence = request_collection(
             lab,
             collector,
+            exchange,
+            caster,
             fragment_id,
             comms,
             poll_interval,
