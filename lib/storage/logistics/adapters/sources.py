@@ -1091,6 +1091,88 @@ class LeadCaskSourceAdapter:
         )
 
 
+class FeedMakerSourceAdapter:
+
+    name = "feed_maker"
+
+    def supports(self, equipment):
+
+        return (
+            hasattr(equipment, "input")
+            and hasattr(equipment, "output")
+            and callable(getattr(equipment, "list_recipes", None))
+            and callable(getattr(equipment, "find_recipe", None))
+            and callable(getattr(equipment, "get_recipe", None))
+            and callable(getattr(equipment, "get_recipe_inputs", None))
+            and callable(getattr(equipment, "get_stockpile", None))
+            and callable(getattr(equipment, "get_stockpile_used", None))
+            and callable(getattr(equipment, "get_stockpile_capacity", None))
+        )
+
+    def count(self, equipment, item_id, properties=None):
+
+        return get_item_count(
+            equipment.output,
+            item_id,
+            properties
+        )
+
+    def validate(
+        self,
+        equipment,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        source_count = self.count(
+            equipment,
+            item_id,
+            properties
+        )
+
+        if source_count < quantity:
+
+            return False, "insufficient_stock", {
+                "source_count": source_count,
+                "required": quantity,
+                "item_id": item_id,
+                "properties": properties,
+            }
+
+        return True, "ok", {
+            "source_count": source_count,
+            "properties": properties,
+        }
+
+    def transfer(
+        self,
+        source,
+        destination,
+        destination_id,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        connection = source.output.connect(destination_id)
+
+        if connection.status != "ok":
+            return None, connection
+
+        if source.output.connected_id() != destination_id:
+            return None, connection
+
+        result = source.output.send(
+            item_id,
+            quantity,
+            properties,
+            "exact"
+        )
+
+        return result, connection
+
+
 class FuelAssemblerSourceAdapter:
 
     name = "fuel_assembler"

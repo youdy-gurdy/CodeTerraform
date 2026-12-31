@@ -1,4 +1,3 @@
-
 # ==========================================
 # STORAGE MANAGER
 # DESTINATION ADAPTERS
@@ -494,6 +493,118 @@ class FabricatorDestinationAdapter:
             "destination_capacity": capacity,
             "destination_space": available_space,
         }
+
+
+class FeedMakerDestinationAdapter:
+
+    name = "feed_maker"
+
+    def supports(self, equipment):
+
+        return (
+            hasattr(equipment, "input")
+            and hasattr(equipment, "output")
+            and callable(getattr(equipment, "list_recipes", None))
+            and callable(getattr(equipment, "find_recipe", None))
+            and callable(getattr(equipment, "get_recipe", None))
+            and callable(getattr(equipment, "get_recipe_inputs", None))
+            and callable(getattr(equipment, "get_stockpile", None))
+            and callable(getattr(equipment, "get_stockpile_used", None))
+            and callable(getattr(equipment, "get_stockpile_capacity", None))
+        )
+
+    def count(self, equipment, item_id, properties=None):
+
+        if properties is not None:
+            return 0
+
+        stockpile = equipment.get_stockpile() or {}
+
+        return stockpile.get(item_id, 0)
+
+    def validate(
+        self,
+        equipment,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        if properties is not None:
+
+            return False, "unsupported_destination_properties", {
+                "item_id": item_id,
+                "properties": properties,
+            }
+
+        try:
+
+            stockpile = equipment.get_stockpile() or {}
+            current_total = equipment.get_stockpile_used()
+            capacity = equipment.get_stockpile_capacity()
+
+        except Exception as error:
+
+            return False, "feed_maker_stockpile_read_error", {
+                "error": str(error),
+                "item_id": item_id,
+            }
+
+        current_item_count = stockpile.get(item_id, 0)
+
+        if (
+            not isinstance(current_total, int)
+            or isinstance(current_total, bool)
+            or not isinstance(capacity, int)
+            or isinstance(capacity, bool)
+            or current_total < 0
+            or capacity < current_total
+        ):
+
+            return False, "invalid_feed_maker_stockpile_state", {
+                "stockpile_used": current_total,
+                "stockpile_capacity": capacity,
+            }
+
+        available_space = capacity - current_total
+
+        if available_space < quantity:
+
+            return False, "destination_insufficient_space", {
+                "destination_count": current_item_count,
+                "stockpile_used": current_total,
+                "destination_capacity": capacity,
+                "destination_space": available_space,
+                "required": quantity,
+            }
+
+        return True, "ok", {
+            "destination_count": current_item_count,
+            "stockpile_used": current_total,
+            "destination_capacity": capacity,
+            "destination_space": available_space,
+        }
+
+    def transfer(
+        self,
+        source,
+        destination,
+        destination_id,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        if not hasattr(destination, "input"):
+            return None, None
+
+        return transfer_input(
+            destination.input,
+            source.id,
+            item_id,
+            quantity,
+            properties
+        )
 
 
 class InventoryDestinationAdapter:
@@ -1683,7 +1794,7 @@ class BioExchangeDestinationAdapter:
             "destination_space": available_space,
             "properties": properties,
         }
-        
+
 
 class FuelAssemblerDestinationAdapter:
 
