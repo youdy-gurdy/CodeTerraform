@@ -1,5 +1,5 @@
 # ==========================================
-# WEATHER EVENT MANAGER v1.3
+# WEATHER EVENT MANAGER v1.5
 #
 # ARCHIVE STORM RESIDUE EVENTS
 # INTEGRATE STORM OBSERVATIONS
@@ -24,14 +24,14 @@ MAX_COMPLETED_EVENT_IDS = 20
 
 STORM_END_RECEIVE_GRACE_HOURS = 4.0
 
-CHANNEL_STORM_KINDS = {
-    "broadcast": "thunderstorm",
-    "frozen": "dust",
-    "coastal": "dust",
-    "geothermal": "dust",
-    "volcanic": "dust",
-    "deep": "dust",
-}
+VALID_CHANNELS = (
+    "broadcast",
+    "frozen",
+    "coastal",
+    "geothermal",
+    "volcanic",
+    "deep",
+)
 
 RESIDUE_LIFETIMES = {
     "dust": 48.0,
@@ -66,6 +66,24 @@ def is_number(value):
         isinstance(value, (int, float))
         and not isinstance(value, bool)
     )
+
+
+# ==========================================
+# EVENT CLASSIFICATION
+# ==========================================
+
+def get_storm_kind(event_id):
+
+    if not isinstance(event_id, str):
+        return None
+
+    if event_id.startswith("storm_dust_"):
+        return "dust"
+
+    if event_id.startswith("storm_"):
+        return "thunderstorm"
+
+    return None
 
 
 # ==========================================
@@ -457,6 +475,11 @@ def validate_packet(record):
     if not isinstance(event_id, str) or not event_id:
         return None
 
+    storm_kind = get_storm_kind(event_id)
+
+    if storm_kind is None:
+        return None
+
     if (
         not isinstance(number, int)
         or isinstance(number, bool)
@@ -468,7 +491,7 @@ def validate_packet(record):
     if number < 1 or total < 1 or number > total:
         return None
 
-    if channel not in CHANNEL_STORM_KINDS:
+    if channel not in VALID_CHANNELS:
         return None
 
     if not isinstance(data, str):
@@ -523,7 +546,6 @@ def validate_packet(record):
     if calculated_checksum != checksum:
         return None
 
-    storm_kind = CHANNEL_STORM_KINDS[channel]
     dissipates_at = (
         float(expires_at)
         - STORM_END_RECEIVE_GRACE_HOURS
@@ -754,12 +776,12 @@ def save_packet(packet):
             outcome["duplicate"] = True
             return state
 
-        # A repeated event ID with inconsistent metadata is ignored.
-        # It must not invalidate an already stored valid packet set.
+        # One storm event can distribute packets across multiple
+        # biome channels. Channel is packet metadata, not event identity.
+        # The packet count and receive window must still match.
 
         if (
             event.get("total") != packet["total"]
-            or event.get("channel") != packet["channel"]
             or event.get("emitted_at_gh") != packet["emitted_at_gh"]
             or event.get("expires_at_gh") != packet["expires_at_gh"]
         ):
@@ -954,7 +976,7 @@ saved_state = initialize_archive()
 
 initialize_event_cache(saved_state)
 
-print("=== WEATHER EVENT MANAGER v1.3 ===")
+print("=== WEATHER EVENT MANAGER v1.5 ===")
 print("WEATHER STATIONS:", WEATHER_STATION_IDS)
 print("ARCHIVE KEY:", STATE_KEY)
 
