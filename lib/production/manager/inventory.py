@@ -1,17 +1,20 @@
 # ==========================================
 # PRODUCTION
-# INVENTORY v1.7
+# INVENTORY v1.8
 #
 # DESIGN:
 # - Query inventory for the assigned outpost.
 # - Manage production targets from local inventory.
 # - Support separate hysteresis thresholds for stock items.
-# - Allow production when no local storage slot exists.
 # ==========================================
 
 from storage.core.query import (
     get_outposts_snapshot,
     get_outpost_inventory,
+)
+
+from storage.core.destinations import (
+    RADIOACTIVE_ITEM_IDS,
 )
 
 
@@ -159,6 +162,7 @@ def get_item_storage(item_id, equipment, storage_cache=None):
 
         return None
 
+    # 1. Prefer an existing storage location.
     if matches:
         result = matches[0]
 
@@ -167,8 +171,44 @@ def get_item_storage(item_id, equipment, storage_cache=None):
 
         return result
 
-    # No existing item stack:
-    # Use one available empty Warehouse slot as zero-stock storage.
+    # 2. Radioactive items must use an empty Lead Cask.
+    if item_id in RADIOACTIVE_ITEM_IDS:
+
+        for entry in equipment:
+
+            if entry.get("type") != "lead_cask":
+                continue
+
+            if not entry.get("is_empty", False):
+                continue
+
+            capacity = entry.get("capacity", 0)
+
+            if capacity <= 0:
+                continue
+
+            result = {
+                "id": entry.get("id"),
+                "material": item_id,
+                "count": 0,
+                "capacity": capacity,
+                "space": capacity,
+                "equipment_type": "lead_cask",
+            }
+
+            if storage_cache is not None:
+                storage_cache[item_id] = result
+
+            return result
+
+        # Never use Warehouse as a fallback
+        # for radioactive items.
+        if storage_cache is not None:
+            storage_cache[item_id] = None
+
+        return None
+
+    # 3. Non-radioactive items can use an empty Warehouse slot.
     for entry in equipment:
 
         if entry.get("type") != "warehouse":
