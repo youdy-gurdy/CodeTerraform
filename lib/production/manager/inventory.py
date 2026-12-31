@@ -1,6 +1,6 @@
 # ==========================================
 # PRODUCTION
-# INVENTORY v1.6
+# INVENTORY v1.7
 #
 # DESIGN:
 # - Query inventory for the assigned outpost.
@@ -107,6 +107,8 @@ def get_item_storage(item_id, equipment, storage_cache=None):
 
     for entry in equipment:
 
+        equipment_type = entry.get("type")
+
         total_count = 0
         total_capacity = 0
         found_item = False
@@ -121,14 +123,18 @@ def get_item_storage(item_id, equipment, storage_cache=None):
             total_count += stack.get("count", 0)
             total_capacity += stack.get("capacity", 0)
 
+        # Storage Bin and Lead Cask expose capacity
+        # through the equipment scanner, not individual stacks.
+        if found_item and equipment_type in (
+            "storage_bin",
+            "lead_cask",
+        ):
+
+            total_count = entry.get("count", 0)
+            total_capacity = entry.get("capacity", 0)
+
         if not found_item:
             continue
-
-        if (
-            total_capacity <= 0
-            and entry.get("type") == "storage_bin"
-        ):
-            total_capacity = entry.get("capacity", 0)
 
         if total_capacity <= 0:
             continue
@@ -139,7 +145,7 @@ def get_item_storage(item_id, equipment, storage_cache=None):
             "count": total_count,
             "capacity": total_capacity,
             "space": max(0, total_capacity - total_count),
-            "equipment_type": entry.get("type"),
+            "equipment_type": equipment_type,
         })
 
     if len(matches) > 1:
@@ -147,8 +153,10 @@ def get_item_storage(item_id, equipment, storage_cache=None):
             "DUPLICATE STORAGE LOCATION:",
             item_id
         )
+
         if storage_cache is not None:
             storage_cache[item_id] = None
+
         return None
 
     if matches:
@@ -192,25 +200,6 @@ def get_item_storage(item_id, equipment, storage_cache=None):
         storage_cache[item_id] = None
 
     return None
-
-
-def get_fill(item_id, equipment, storage_cache=None):
-
-    entry = get_item_storage(
-        item_id,
-        equipment,
-        storage_cache
-    )
-
-    if entry is None:
-        return None
-
-    capacity = entry.get("capacity", 0)
-
-    if capacity <= 0:
-        return None
-
-    return entry.get("count", 0) / capacity
 
 
 def update_targets(
