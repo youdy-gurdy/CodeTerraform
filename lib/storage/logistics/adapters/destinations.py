@@ -562,6 +562,99 @@ class InventoryDestinationAdapter:
         }
 
 
+
+
+class StorageBinDestinationAdapter:
+
+    name = "storage_bin"
+
+    def supports(self, equipment):
+
+        return (
+            callable(getattr(equipment, "transfer_to", None))
+            and callable(getattr(equipment, "get_material", None))
+            and callable(getattr(equipment, "get_capacity", None))
+            and callable(getattr(equipment, "space", None))
+            and callable(getattr(equipment, "has_space", None))
+            and callable(getattr(equipment, "stacks", None))
+            and not hasattr(equipment, "slots")
+            and not hasattr(equipment, "cargo")
+        )
+
+    def count(self, equipment, item_id, properties=None):
+
+        total = 0
+
+        for stack in equipment.stacks():
+
+            if (
+                stack.id == item_id
+                and stack.properties == properties
+            ):
+                total += stack.count
+
+        return total
+
+    def validate(
+        self,
+        equipment,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        material = equipment.get_material()
+
+        if material not in ("", item_id):
+
+            return False, "storage_bin_material_mismatch", {
+                "material": material,
+                "item_id": item_id,
+            }
+
+        try:
+            destination_space = equipment.space()
+            destination_capacity = equipment.get_capacity()
+            has_space = equipment.has_space(quantity)
+
+        except Exception as error:
+
+            return False, "storage_bin_read_error", {
+                "error": str(error),
+                "item_id": item_id,
+            }
+
+        if (
+            not isinstance(destination_space, int)
+            or isinstance(destination_space, bool)
+            or destination_space < quantity
+            or not has_space
+        ):
+
+            return False, "destination_insufficient_space", {
+                "destination_count": self.count(
+                    equipment,
+                    item_id,
+                    properties
+                ),
+                "destination_capacity": destination_capacity,
+                "destination_space": destination_space,
+                "required": quantity,
+                "material": material,
+            }
+
+        return True, "ok", {
+            "destination_count": self.count(
+                equipment,
+                item_id,
+                properties
+            ),
+            "destination_capacity": destination_capacity,
+            "destination_space": destination_space,
+            "material": material,
+        }
+
+
 class WarehouseDestinationAdapter:
 
     name = "warehouse"

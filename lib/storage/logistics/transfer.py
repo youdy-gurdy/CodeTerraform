@@ -32,6 +32,12 @@ BATTERY_CHARGER_ALLOWED_PEERS = (
     "warehouse",
 )
 
+STORAGE_BIN_ALLOWED_SOURCES = (
+    "warehouse",
+    "storage_bin",
+    "inventory",
+)
+
 RADIOACTIVE_ITEM_IDS = (
     "raw_uranium",
     "fuel_rod",
@@ -178,6 +184,21 @@ def resolve_transfer_context(source_id, destination_id):
             "unsupported_destination",
             "Destination equipment is not supported",
             destination_id=destination_id
+        )
+
+    if (
+        destination_adapter.name == "storage_bin"
+        and source_adapter.name not in STORAGE_BIN_ALLOWED_SOURCES
+    ):
+
+        return None, make_result(
+            False,
+            "unsupported_transfer_route",
+            "Storage Bin destinations require Warehouse, Storage Bin or Inventory sources",
+            source_id=source_id,
+            destination_id=destination_id,
+            source_type=source_adapter.name,
+            destination_type=destination_adapter.name
         )
 
     if not validate_transfer_route(
@@ -1187,7 +1208,7 @@ def resolve_drone_station_destination(
 
         return None, make_result(
             False,
-            "warehouse_destination_required",
+            "storage_destination_required",
             "Drone Station transfer requires a Warehouse destination",
             source_id=source_id,
             outpost_id=outpost_id,
@@ -1218,7 +1239,7 @@ def resolve_drone_station_destination(
         "source_id": source_id,
         "outpost_id": outpost_id,
         "destination_id": destination_id,
-        "destination_type": "warehouse",
+        "destination_type": destination.get("equipment_type"),
         "item_id": item_id,
         "properties": None,
         "requested": quantity,

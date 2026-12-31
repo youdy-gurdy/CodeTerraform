@@ -7,7 +7,7 @@
 # - Prioritize existing matching material slots.
 # - Track reserved empty slots across related destination requests.
 # - Reuse supplied inventory snapshots to avoid repeated scans.
-# - Enforce one storage location for each item variant.
+# - Allow one or more Storage Bins for the same item variant.
 # - Store radioactive items only in Lead Casks.
 # ==========================================
 
@@ -239,7 +239,20 @@ def allocate_destinations(
 
             reason = "Duplicate material variant slots detected"
 
-        elif len(matching_locations) > 1:
+        elif (
+            len(matching_locations) > 1
+            and not all(
+                next(
+                    (
+                        equipment.get("type")
+                        for equipment in equipment_list
+                        if equipment.get("id") == equipment_id
+                    ),
+                    None
+                ) == "storage_bin"
+                for equipment_id in matching_locations
+            )
+        ):
 
             reason = "Item variant exists in multiple storage locations"
 
@@ -247,20 +260,136 @@ def allocate_destinations(
 
             reason = "Lead Cask does not support item properties"
 
-        elif len(matching_locations) == 1:
+        elif len(matching_locations) >= 1:
 
-            equipment_id = matching_locations[0]
+            matching_targets = [
+                equipment
+                for equipment in equipment_list
+                if equipment.get("id") in matching_locations
+            ]
 
-            target = next(
-                (
-                    equipment
-                    for equipment in equipment_list
-                    if equipment["id"] == equipment_id
-                ),
-                None
-            )
+            if (
+                matching_targets
+                and all(
+                    target.get("type") == "storage_bin"
+                    for target in matching_targets
+                )
+            ):
 
-            if target is None:
+                available_bins = [
+                    target
+                    for target in matching_targets
+                    if (
+                        target.get("space", 0) > 0
+                        and target.get("id") not in used_equipment
+                    )
+                ]
+
+                full_quantity_bins = [
+                    target
+                    for target in available_bins
+                    if target.get("space", 0) >= quantity
+                ]
+
+                selected_bin = None
+
+                if full_quantity_bins:
+
+                    selected_bin = max(
+                        full_quantity_bins,
+                        key=lambda target: target.get("space", 0)
+                    )
+
+                elif available_bins:
+
+                    selected_bin = max(
+                        available_bins,
+                        key=lambda target: target.get("space", 0)
+                    )
+
+                if (
+                    selected_bin is None
+                    or selected_bin.get("space", 0) < quantity
+                ):
+
+                    empty_bins = [
+                        equipment
+                        for equipment in equipment_list
+                        if (
+                            equipment.get("type") == "storage_bin"
+                            and equipment.get("is_empty", False)
+                            and equipment.get("id") not in used_equipment
+                            and reserved_slots.get(
+                                equipment.get("id"), 0
+                            ) <= 0
+                            and (
+                                allowed_types is None
+                                or "storage_bin" in allowed_types
+                            )
+                            and equipment.get("space", 0) >= quantity
+                        )
+                    ]
+
+                    if empty_bins:
+
+                        selected_bin = max(
+                            empty_bins,
+                            key=lambda target: target.get("space", 0)
+                        )
+
+                if selected_bin is None:
+
+                    reason = "No available Storage Bin capacity"
+
+                else:
+
+                    equipment_id = selected_bin["id"]
+                    allocated = min(
+                        quantity,
+                        selected_bin.get("space", 0)
+                    )
+
+                    destination = {
+                        "equipment_id": equipment_id,
+                        "equipment_name": selected_bin["name"],
+                        "equipment_type": "storage_bin",
+                        "quantity": allocated,
+                        "slot_count": 0,
+                    }
+
+                    used_equipment.add(equipment_id)
+
+                    reason = "Existing or empty Storage Bin"
+
+                target = None
+
+            else:
+
+                equipment_id = (
+                    matching_locations[0]
+                    if matching_locations else None
+                )
+
+                target = next(
+                    (
+                        equipment
+                        for equipment in equipment_list
+                        if equipment["id"] == equipment_id
+                    ),
+                    None
+                )
+
+            if destination is not None:
+                pass
+
+            elif (
+                target is None
+                and reason == "No available Storage Bin capacity"
+            ):
+
+                pass
+
+            elif target is None:
 
                 reason = "Existing storage equipment not found"
 

@@ -675,6 +675,19 @@ class InventorySourceAdapter:
                 properties
             )
 
+        if callable(
+            getattr(destination, "transfer_from_inventory", None)
+        ):
+
+            result = destination.transfer_from_inventory(
+                item_id,
+                quantity,
+                properties,
+                "exact"
+            )
+
+            return result, None
+
         result = source.transfer_to(
             destination_id,
             item_id,
@@ -684,6 +697,115 @@ class InventorySourceAdapter:
         )
 
         return result, None
+
+
+class StorageBinSourceAdapter:
+
+    name = "storage_bin"
+
+    def supports(self, equipment):
+
+        return (
+            callable(getattr(equipment, "transfer_to", None))
+            and callable(getattr(equipment, "get_material", None))
+            and callable(getattr(equipment, "get_capacity", None))
+            and callable(getattr(equipment, "space", None))
+            and callable(getattr(equipment, "has_space", None))
+            and callable(getattr(equipment, "stacks", None))
+            and not hasattr(equipment, "slots")
+            and not hasattr(equipment, "cargo")
+        )
+
+    def count(self, equipment, item_id, properties=None):
+
+        total = 0
+
+        for stack in equipment.stacks():
+
+            if (
+                stack.id == item_id
+                and stack.properties == properties
+            ):
+                total += stack.count
+
+        return total
+
+    def validate(
+        self,
+        equipment,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        material = equipment.get_material()
+
+        if material != item_id:
+
+            return False, "storage_bin_material_mismatch", {
+                "material": material,
+                "item_id": item_id,
+            }
+
+        source_count = self.count(
+            equipment,
+            item_id,
+            properties
+        )
+
+        if source_count < quantity:
+
+            return False, "insufficient_stock", {
+                "source_count": source_count,
+                "required": quantity,
+                "item_id": item_id,
+                "properties": properties,
+            }
+
+        return True, "ok", {
+            "source_count": source_count,
+            "material": material,
+            "properties": properties,
+        }
+
+    def transfer(
+        self,
+        source,
+        destination,
+        destination_id,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        if (
+            callable(getattr(destination, "transfer_to", None))
+            and callable(getattr(destination, "has_space", None))
+            and not hasattr(destination, "cargo")
+            and not is_battery_charger(destination)
+        ):
+
+            result = source.transfer_to(
+                destination_id,
+                item_id,
+                quantity,
+                properties,
+                "exact"
+            )
+
+            return result, None
+
+        if hasattr(destination, "input"):
+
+            return transfer_input(
+                destination.input,
+                source.id,
+                item_id,
+                quantity,
+                properties
+            )
+
+        return None, None
 
 
 class WarehouseSourceAdapter:

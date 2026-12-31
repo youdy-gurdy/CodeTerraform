@@ -245,7 +245,8 @@ def scan_global_inventory():
 
 register_equipment_type(
     "storage_bin",
-    scan_storage_bin
+    scan_storage_bin,
+    transfer_source=True
 )
 
 register_equipment_type(
