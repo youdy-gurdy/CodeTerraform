@@ -36,6 +36,7 @@ STORAGE_BIN_ALLOWED_SOURCES = (
     "warehouse",
     "storage_bin",
     "inventory",
+    "drone_station",
 )
 
 RADIOACTIVE_ITEM_IDS = (
@@ -194,7 +195,7 @@ def resolve_transfer_context(source_id, destination_id):
         return None, make_result(
             False,
             "unsupported_transfer_route",
-            "Storage Bin destinations require Warehouse, Storage Bin or Inventory sources",
+            "Storage Bin destinations require Warehouse, Storage Bin, Inventory or Drone Station sources",
             source_id=source_id,
             destination_id=destination_id,
             source_type=source_adapter.name,
@@ -817,7 +818,7 @@ def execute_transfer(
                 quantity,
                 properties
             )
-        
+
         elif destination_type == "lightning_rod":
 
             transfer, connection = transfer_input(
@@ -1126,12 +1127,15 @@ def resolve_drone_station_destination(
 
     try:
 
+        # Allocate against both destination types in one snapshot.
+        # Storage Manager keeps Warehouse priority for new variants
+        # while checking existing variants across all storage locations.
         destination_result = get_destination(
             outpost_id,
             item_id,
             quantity,
             None,
-            ("warehouse",)
+            ("warehouse", "storage_bin")
         )
 
     except Exception as error:
@@ -1204,12 +1208,15 @@ def resolve_drone_station_destination(
 
     destination = destinations[0]
 
-    if destination.get("equipment_type") != "warehouse":
+    if destination.get("equipment_type") not in (
+        "warehouse",
+        "storage_bin",
+    ):
 
         return None, make_result(
             False,
             "storage_destination_required",
-            "Drone Station transfer requires a Warehouse destination",
+            "Drone Station transfer requires a Warehouse or Storage Bin destination",
             source_id=source_id,
             outpost_id=outpost_id,
             item_id=item_id,
