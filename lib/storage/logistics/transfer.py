@@ -1,6 +1,6 @@
 # ==========================================
 # STORAGE MANAGER
-# TRANSFER EXECUTOR v1.9
+# TRANSFER EXECUTOR v1.10
 #
 # DESIGN:
 # - Execute transfers through source and destination adapters.
@@ -471,7 +471,8 @@ def preflight_transfer(
     if (
         destination_type in (
             "fuel_assembler",
-            "reactor"
+            "reactor",
+            "lightning_rod"
         )
         and local_input_slot is None
     ):
@@ -681,7 +682,8 @@ def execute_transfer(
             "reactor",
             "waste_disposal",
             "terraformer",
-            "dispenser"
+            "dispenser",
+            "lightning_rod"
         )
         and local_input_slot is None
     ):
@@ -786,6 +788,16 @@ def execute_transfer(
             "fuel_assembler",
             "reactor"
         ):
+
+            transfer, connection = transfer_input(
+                local_input_slot,
+                source_id,
+                item_id,
+                quantity,
+                properties
+            )
+        
+        elif destination_type == "lightning_rod":
 
             transfer, connection = transfer_input(
                 local_input_slot,

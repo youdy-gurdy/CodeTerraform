@@ -1,4 +1,3 @@
-
 # ==========================================
 # STORAGE MANAGER
 # TRANSFER ADAPTER REGISTRY
@@ -40,6 +39,7 @@ from .destinations import (
     ReactorDestinationAdapter,
     LeadCaskDestinationAdapter,
     DroneCargoDestinationAdapter,
+    LightningRodDestinationAdapter,
 )
 
 from .bio_caster import BioCasterDestinationAdapter
@@ -93,6 +93,7 @@ DESTINATION_ADAPTERS = [
     FuelAssemblerDestinationAdapter(),
     ReactorDestinationAdapter(),
     LeadCaskDestinationAdapter(),
+    LightningRodDestinationAdapter(),
 ]
 
 

@@ -1942,3 +1942,101 @@ class LeadCaskDestinationAdapter:
             "destination_space": available_space,
             "material": material,
         }
+
+
+class LightningRodDestinationAdapter:
+
+    name = "lightning_rod"
+
+    def supports(self, equipment):
+
+        return (
+            hasattr(equipment, "input")
+            and callable(getattr(equipment, "bank", None))
+            and callable(getattr(equipment, "capacity", None))
+            and callable(getattr(equipment, "integrity", None))
+            and callable(getattr(equipment, "emergency", None))
+            and callable(getattr(equipment, "set_emergency", None))
+            and callable(getattr(equipment, "repair", None))
+            and callable(getattr(equipment, "last_strike", None))
+        )
+
+    def count(self, equipment, item_id, properties=None):
+
+        if item_id != "storm_glass" or properties is not None:
+            return 0
+
+        return get_item_count(
+            equipment.input,
+            item_id,
+            None
+        )
+
+    def validate(
+        self,
+        equipment,
+        item_id,
+        quantity,
+        properties=None
+    ):
+
+        if item_id != "storm_glass":
+
+            return False, "unsupported_lightning_rod_item", {
+                "item_id": item_id,
+                "required_item": "storm_glass",
+            }
+
+        if properties is not None:
+
+            return False, "unsupported_destination_properties", {
+                "item_id": item_id,
+                "properties": properties,
+            }
+
+        try:
+
+            input_count = equipment.input.count()
+            input_capacity = equipment.input.capacity()
+
+        except Exception as error:
+
+            return False, "lightning_rod_input_read_error", {
+                "error": str(error),
+            }
+
+        if (
+            not isinstance(input_count, int)
+            or isinstance(input_count, bool)
+            or not isinstance(input_capacity, int)
+            or isinstance(input_capacity, bool)
+            or input_count < 0
+            or input_capacity < input_count
+        ):
+
+            return False, "invalid_input_buffer_state", {
+                "input_count": input_count,
+                "input_capacity": input_capacity,
+            }
+
+        available_space = input_capacity - input_count
+
+        if available_space < quantity:
+
+            return False, "destination_insufficient_space", {
+                "input_count": input_count,
+                "destination_capacity": input_capacity,
+                "destination_space": available_space,
+                "required": quantity,
+            }
+
+        return True, "ok", {
+            "destination_count": self.count(
+                equipment,
+                item_id,
+                None
+            ),
+            "input_count": input_count,
+            "destination_capacity": input_capacity,
+            "destination_space": available_space,
+        }
