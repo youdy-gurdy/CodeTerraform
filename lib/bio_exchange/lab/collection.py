@@ -54,7 +54,8 @@ def build_collection_diagnostic(
     dna_sequencer,
     caster,
     pending_fragment_id,
-    lab_output_fragment_id
+    lab_output_fragment_id,
+    caster_output_fragment_id=None
 ):
 
     pending = {}
@@ -176,9 +177,15 @@ def build_collection_diagnostic(
                 "read_error": str(error)
             }
 
+        output_fragment_id = (
+            caster_output_fragment_id
+            if caster_output_fragment_id is not None
+            else lab_output_fragment_id
+        )
+
         pending["caster_output"] = get_diagnostic_count(
             caster.output,
-            lab_output_fragment_id
+            output_fragment_id
         )
 
     try:
@@ -476,7 +483,8 @@ def get_pending_count(
 
     lab_output_fragment_id:
         Fragment ID used specifically for Lab Output.
-        This can differ from fragment_id during Caster processing.
+        During Caster processing this must be the raw fragment ID,
+        not the target output recipe ID.
 
     A failed inventory read must never be treated as zero.
     """
@@ -800,6 +808,8 @@ def select_fragment_to_collect(
                         material_status
                     )
 
+            # Lab Output contains the collected raw fragment.
+            # Count it using raw_fragment_id, not the target recipe ID.
             pending = get_pending_count(
                 lab,
                 raw_fragment_id,
@@ -807,12 +817,14 @@ def select_fragment_to_collect(
                 conditioner,
                 dna_sequencer,
                 caster,
-                lab_output_fragment_id=fragment_id
+                lab_output_fragment_id=raw_fragment_id
             )
 
             if pending is None:
                 return None, material_request_sequence
 
+            # Caster Output contains the completed target product.
+            # It must be counted separately using fragment_id.
             try:
 
                 pending += get_stack_count(
@@ -846,6 +858,7 @@ def select_fragment_to_collect(
                         conditioner,
                         dna_sequencer,
                         caster,
+                        raw_fragment_id,
                         raw_fragment_id,
                         fragment_id
                     ),
